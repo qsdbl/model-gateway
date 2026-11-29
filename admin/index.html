@@ -2364,12 +2364,16 @@ function modelRows(d,mode,metric){
   return list.map(m=>{
     const v=val(m);
     const pct=Math.max(2,Math.round((v/total)*100));
-    const tag=m.public_mode==="high"?'<span class="mtag high">high</span>'
-      :(m.public_mode==="low"&&mode==="all"?'<span class="mtag low">low</span>':"");
+    /* R2.63 补充：模型分布也用统一 tier-low/tier-high 角标（替换旧的 mtag 小标、
+       且旧版只在 mode==all 显 low 标签，切到 high/low 筛选就不显示）。始终显示，
+       放 .nm 外面——.nm 有 overflow:hidden+ellipsis，塞里面会被模型名省略号截断。 */
+    const tier=m.public_mode==="high"
+      ?'<span class="pill tier-high" title="high · 高质量档">HIGH</span>'
+      :'<span class="pill tier-low" title="low · 低成本档">LOW</span>';
     /* 积分视图下没拿到上游扣费的模型（credit=0）不硬凑「0 分」误导，显示 —。
        模型分布的积分带「分」单位（区别于请求数/token），峰值标注则按用户要求只显数值。 */
     const txt=metric==="credit"?(v?creditText(v)+" 分":"—"):met.fmt(v);
-    return `<div class="mdl"><span class="nm">${tag}${esc(m.name)}</span>
+    return `<div class="mdl">${tier}<span class="nm">${esc(m.name)}</span>
       <span class="ct">${txt}</span>
       <span class="bw"><i style="width:${pct}%"></i></span></div>`;
   }).join("");
@@ -2471,10 +2475,15 @@ function hourBody(label,d,hour,isLatest){
        low/high 占位，绝不显示 unknown/「未知」；正常行照常显示真实模型名。 */
     const model=(it.model && it.model!=="unknown")
       ? it.model : (it.public_model||"");
+    /* R2.63 补充：账号 tab「用量汇总」的小时明细行也加 low/high 档位角标——
+       读 it.public_model，与请求日志/文字明细/最近使用/模型分布统一口径。 */
+    const tier=(String(it.public_model||"").toLowerCase()==="high")
+      ?'<span class="pill tier-high" title="high · 高质量档">HIGH</span>'
+      :'<span class="pill tier-low" title="low · 低成本档">LOW</span>';
     return `<div class="hitem" data-st="${esc(st)}"><i class="sdot"></i>
       <span class="t">${hhmm(it.at)}</span>
       <span class="meta">${badge}${acct?`<span class="acct">${esc(acct)}</span>`:""}
-        <span class="m">${esc(model||"—")}</span></span>
+        <span class="m">${esc(model||"—")}</span>${tier}</span>
       <span class="n">${
         /* R2.53：每条明细显示本次实际扣费积分——用户要追踪「哪次任务消耗了
            六七百积分」。actual_credit 为 null（上游没回传）不显示，0（免费）

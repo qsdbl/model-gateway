@@ -4468,7 +4468,12 @@ function switchHistoryHTML(segs){
         const src=s.switched_from?`← ${esc(swLabel(s.switched_from))}`:'起点';
         const bad=s.errors?` · <span style="color:var(--err)">${s.errors} 次失败</span>`:"";
         const reason=String(s.reason||"调度器选择").replace(/\d+\.\d{6,}/g,m=>num(Number(m)));
-        return `<div class="swrow"><div class="swmain"><div class="swtitle">${src} <b>${esc(swLabel(s))}</b> <span class="swtier t-${swInFreePool(s)?"free":"paid"}">${swPoolText(s)}</span></div>
+        // R2.63 补充：文字明细滚动日志也加 low/high 档位角标——和「模型分布」汇总、
+        // 「请求」tab 日志用同一口径（s.public_mode），别让用户只在分布图里看得到档位。
+        const tier=(String(s.public_mode||"").toLowerCase()==="high")
+          ?'<span class="pill tier-high" title="high · 高质量档">HIGH</span>'
+          :'<span class="pill tier-low" title="low · 低成本档">LOW</span>';
+        return `<div class="swrow"><div class="swmain"><div class="swtitle">${src} <b>${esc(swLabel(s))}</b> ${tier}<span class="swtier t-${swInFreePool(s)?"free":"paid"}">${swPoolText(s)}</span></div>
           <div class="swsub">${fmtShort(s.first_at)} · ${s.requests} 次${bad}${s.credit!=null&&s.credit>0?(" · 扣 "+num(s.credit)+" 积分"):""}</div>
           <div class="swreason">${esc(reason)}</div></div></div>`;
       }).join("")}</div>

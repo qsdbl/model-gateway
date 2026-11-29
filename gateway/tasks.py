@@ -171,6 +171,7 @@ MAILS: list[dict[str, Any]] = [
         ],
         "editable": True,
         "config_key": "credit_alert",
+        "sendable": True,
     },
     {
         "id": "daily_cap",
@@ -227,6 +228,7 @@ MAILS: list[dict[str, Any]] = [
         "desc": "当场生成一份消耗明细",
         "vars": [("workbuddy", "WorkBuddy 消耗"), ("qoder", "Qoder 消耗")],
         "editable": True,
+        "sendable": True,
     },
 ]
 

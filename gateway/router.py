@@ -218,6 +218,8 @@ class Router:
             "probe_ttl": 3600,
             "probe_budget_per_hour": 12,
             "probe_top_k": 6,
+            # R2.65：账号亲和——同一会话固定走同一账号保 prompt cache。默认开启。
+            "session_affinity": True,
             # --- R2.59 每日积分消耗上限 ---
             # limit：当天累计真实扣费的封顶值（WB + Qoder 各自独立、不混加）。
             # enabled=False 时完全不拦；达到上限后拒绝所有请求。

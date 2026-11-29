@@ -578,11 +578,79 @@ def send_credit_report(*, cta: str = "", link: str = "") -> bool:
 def credit_report_preview_html(*, link: str = "#") -> str:
     """后台预览用的整页 HTML（只包一层浅色底，邮件本体样式不变）。"""
     _, _, body = credit_report_parts(cta="打开管理后台", link=link)
+    return _preview_page("积分消耗邮件预览", body)
+
+
+def _preview_page(title: str, body: str) -> str:
+    """把邮件卡片包一层浅色底，供后台 iframe 预览。"""
     return ("<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-            "<title>积分消耗邮件预览</title></head>"
+            f"<title>{title}</title></head>"
             "<body style=\"margin:0;padding:24px 12px;background:#f2f2f7;\">"
             + body + "</body></html>")
+
+
+def credit_alert_parts(*, cta: str = "", link: str = "") -> tuple[str, str, str]:
+    """「积分消耗提醒（平台 + 账号 + 模型明细）」邮件的 (主题, 纯文本, HTML)。
+
+    手动「发送」与安全页「预览」共用这一份，保证预览看到的就是真发出去的样子。
+    全部平台一起展示；真实扣费取不到就显示 0，绝不估算冒充账单。
+    与定时触发 check_credit_threshold 的区别：这里不写去重 state、不带「跨过档位」徽标。
+    """
+    today = date.today().isoformat()
+    try:
+        by_platform = store.credit_today_by_platform()
+    except Exception:
+        by_platform = {}
+    try:
+        detail_all = store.credit_today_detail()
+    except Exception:
+        detail_all = {}
+    cap = _daily_cap_cfg()
+    cap_limit = float(cap.get("limit") or 200) if cap.get("enabled") else None
+    rows = _credit_rows(by_platform, cap_limit, detail_all) or [
+        ("WorkBuddy", "今日消耗", "0 积分", "#0F6E56", "#E1F5EE", "当日已用 0 积分"),
+        ("Qoder", "今日消耗", "0 积分", "#0F6E56", "#E1F5EE", "当日已用 0 积分"),
+    ]
+    total = sum(float(v or 0) for v in by_platform.values())
+    subject = f"[网关] {today} 积分消耗提醒 {_fmt_credit(total)} 积分"
+    text = f"{today} 积分消耗提醒（含账号/模型明细）\n\n"
+    for k, v in by_platform.items():
+        text += f"{_PLAT_DISPLAY.get(str(k).lower(), k)}：{_fmt_credit(v)} 积分\n"
+        for acc in (detail_all.get(str(k), {}).get("accounts", [])):
+            text += (f"  · {display_label(acc.get('label', ''))} "
+                     f"{_fmt_credit(acc.get('credit', 0))} 积分："
+                     + "，".join(f"{m['name']} {_fmt_credit(m['credit'])}"
+                                for m in acc.get("models", [])[:6]) + "\n")
+    if cap_limit:
+        text += f"\n每日上限 {_fmt_credit(cap_limit)} 积分\n"
+    html = mailer.card_html(
+        title="积分消耗提醒",
+        subtitle=f"{today} · 平台/账号/模型明细",
+        badge=f"{_fmt_credit(total)} 积分",
+        rows=rows,
+        rows_style="table",
+        cta=cta, link=link,
+        footnote="",
+        section_title="今日消耗",
+        grad="#7A3B12,#A8551B",
+        button_color="#A8551B",
+        badge_fg="#B45309",
+        badge_bg="#FEF3C7",
+    )
+    return subject, text, html
+
+
+def send_credit_alert_manual(*, cta: str = "", link: str = "") -> bool:
+    """手动发一封「积分消耗提醒（含明细）」——不受去重与停发开关约束。"""
+    subject, text, html = credit_alert_parts(cta=cta, link=link)
+    return _send(subject, text, html)
+
+
+def credit_alert_preview_html(*, link: str = "#") -> str:
+    """安全页预览用的整页 HTML（真实数据）。"""
+    _, _, body = credit_alert_parts(cta="打开管理后台", link=link)
+    return _preview_page("积分消耗提醒预览", body)
 
 
 # ---------------- R2.59：每日积分消耗上限 ----------------

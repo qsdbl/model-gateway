@@ -1636,6 +1636,8 @@ async def api_schedule(request: Request) -> dict:
     high_prof = dict(profiles.get("high") or {})
     return {
         "strategy": cfg.get("strategy", "auto"),
+        # R2.65：账号亲和开关（默认开启）。
+        "session_affinity": bool(cfg.get("session_affinity", True)),
         "model_order": list(cfg.get("model_order") or []),
         # R2.6：low 列表显示顺序（纯 UI，不参与调度）。非空=用户拖过并锁定。
         "ui_low_order": list(cfg.get("ui_low_order") or []),
@@ -1771,6 +1773,9 @@ async def api_save_schedule(request: Request) -> dict:
         if strategy not in ("auto", "ordered"):
             raise HTTPException(status_code=400, detail="strategy must be auto|ordered")
         cfg["strategy"] = strategy
+    if "session_affinity" in body:
+        # R2.65：账号亲和开关，默认开启。
+        cfg["session_affinity"] = bool(body["session_affinity"])
     if "model_order" in body:
         order = body["model_order"]
         if not isinstance(order, list):
@@ -2277,7 +2282,7 @@ def _active_upstream() -> dict[str, Any]:
     """全站唯一的「当前上游」口径来源（P49）：模型 + 账号一体。
 
     返回调度器此刻实际会选的那个候选：
-      {"model": "hy4flash-free", "account": "176****5292",
+      {"model": "hy4flash-free", "account": "<掩码账号>",
        "platform": "workbuddy", "platform_label": "WorkBuddy"}
 
     P49 之前只统一了**模型**口径（P40 接入页 → P48 模型页 → P49 顶栏/路由页），
@@ -2857,12 +2862,63 @@ async def api_mail_template_save(mail_id: str, request: Request) -> dict:
 @admin.get("/mails/{mail_id}/preview")
 def api_mail_template_preview(mail_id: str, request: Request,
                              subject: str = "", body: str = "") -> HTMLResponse:
-    """渲染预览。带 subject/body 时用**未保存的草稿**渲染（编辑时实时看效果）。"""
+    """渲染预览。
+
+    - 可手动发送的邮件（sendable，如 credit_alert/credit_report）：走真实数据，
+      预览到的就是真发出去的样子（用户点预览看不到实际情况的抱怨）。
+    - 带 subject/body 草稿时（编辑弹窗里实时看效果）：仍用草稿渲染。
+    - 其余邮件：沿用模板样例。
+    """
     require_admin_token(request)
-    from . import mailtpl, tasks as TASKS
+    from . import mailtpl, notify, tasks as TASKS
 
     if mail_id not in TASKS.MAIL_INDEX:
         raise HTTPException(status_code=404, detail="unknown mail")
     if subject or body:
         return HTMLResponse(mailtpl.preview_html(mail_id, subject=subject, body=body))
+    if mail_id == "credit_alert":
+        return HTMLResponse(notify.credit_alert_preview_html(link="#"))
+    if mail_id == "credit_report":
+        return HTMLResponse(notify.credit_report_preview_html(link="#"))
     return HTMLResponse(mailtpl.preview_html(mail_id))
+
+
+@admin.post("/mails/{mail_id}/send")
+async def api_mail_send(mail_id: str, request: Request) -> dict:
+    """R2.65：手动触发一封可发送邮件（安全页「发送」按钮）。
+
+    只放行 registry 里标了 sendable 的邮件；手动发送不受去重 state / 停发开关约束。
+    带后台深链 token，收件人做掩码，不回显地址。
+    """
+    require_admin_token(request)
+    from . import notify, tasks as TASKS
+    from .admin_auth import absolute_base, magic_recipient, mask_email
+
+    if mail_id not in TASKS.MAIL_INDEX:
+        raise HTTPException(status_code=404, detail="unknown mail")
+    if not TASKS.MAIL_INDEX[mail_id].get("sendable"):
+        raise HTTPException(status_code=400, detail="mail not sendable")
+    to = magic_recipient()
+    if not to:
+        return {"ok": False, "error": "还没设置收件邮箱"}
+    base = str(request.base_url).rstrip("/")
+    try:
+        base = absolute_base(request)
+    except Exception:
+        pass
+    link = f"{base}/admin?tab=security"
+    token = (settings.admin_token or "").strip()
+    if token:
+        import urllib.parse
+
+        link += "&token=" + urllib.parse.quote(token, safe="")
+    if mail_id == "credit_alert":
+        ok = notify.send_credit_alert_manual(cta="打开管理后台", link=link)
+    elif mail_id == "credit_report":
+        ok = notify.send_credit_report(cta="打开管理后台", link=link)
+    else:
+        return {"ok": False, "error": "该邮件暂无手动发送实现"}
+    if not ok:
+        return {"ok": False, "to": mask_email(to),
+                "error": "邮件没发出去：检查发件邮箱配置"}
+    return {"ok": True, "to": mask_email(to)}

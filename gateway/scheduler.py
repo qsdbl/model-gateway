@@ -481,6 +481,7 @@ def build_plan(
     manual_model: str | None = None,
     est_tokens: int = 0,
     mode: str = "low",
+    affinity_label: str | None = None,
 ) -> Plan:
     """构造一个有序的候选计划。
 
@@ -685,6 +686,15 @@ def build_plan(
     for mid in {c.model_name for c in pool2}:
         rotations.update({f"{mid}|{k}": v for k, v in store.rotation_counts(mid).items()})
 
+    # R2.65：账号亲和。只在主排序键（模型/平台/免费档/成本）相同的候选之间把
+    # 会话绑定的账号提到前面——绝不跨档位、绝不破坏置顶/免费优先。
+    # 亲和账号已不在候选池（冷却/余额不足/停用）时这里自然不命中，自动回退别的号。
+    aff = affinity_label if affinity_label else None
+    if aff:
+        aff_hits = [c for c in pool2 if c.account_label == aff]
+        if aff_hits:
+            notes.append("会话亲和：" + _plain_account(aff))
+
     order_idx = {m: i for i, m in enumerate(model_order)}
     # P44：平台优先级。Qoder 积分和 WorkBuddy 积分不是同一种货币，**不互比**。
     # low 模式按 platform_order；high 模式把平台降权（用户愿意花钱买指定能力，
@@ -710,6 +720,8 @@ def build_plan(
             # 不按成本排——high 是「指定能力强模型」，便宜不该盖过用户指定的优先级。
             return (
                 model_rank,
+                # R2.65：同模型内会话亲和账号优先（不可用则本就不在池里）。
+                0 if aff and c.account_label == aff else 1,
                 rotations.get(f"{c.model_name}|{c.account_label}", 0),
                 p_order.get(c.platform, 9999),
                 c.account_label,
@@ -722,6 +734,8 @@ def build_plan(
             # R2.17：同档位内把近期慢候选往后放；绝不跨档位切付费。
             1 if _latency.is_slow(c.model_name, c.account_label, slow_threshold) else 0,
             _cost_key(c),                    # 本次预计扣费升序
+            # R2.65：成本完全相同才看亲和（同档位、同成本的不同账号）。
+            0 if aff and c.account_label == aff else 1,
             rotations.get(f"{c.model_name}|{c.account_label}", 0),  # 轮转摊平
             c.account_label,
         )

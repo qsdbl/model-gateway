@@ -413,11 +413,20 @@ def build_plan(
     # R2.51：low / high 各自独立的置顶模型。新键优先；没写新键时回退旧
     # manual_model（兼容老配置，避免升级后已置顶的模型失效）。
     manual = _manual_model_for(cfg, _mode)
+    # R2.65：账号亲和默认开启。会话键由请求入口写进 contextvar，这里取绑定的账号
+    # 传给调度器做同成本 tie-break；取不到（匿名/关开关）就 None，走原轮转。
+    aff_label = None
+    if cfg.get("session_affinity", True):
+        try:
+            from . import affinity as _aff
+            aff_label = _aff.affinity_account()
+        except Exception:
+            pass
     # R1：mode 决定用哪套 profile（low=免费优先自动；high=指定强模型优先级）。
     return SCHED.build_plan(
         need_tools=need_tools, need_image=need_image, need_context=need_context,
         manual_model=manual, est_tokens=est_tokens,
-        mode=_mode,
+        mode=_mode, affinity_label=aff_label,
     )
 
 @asynccontextmanager
@@ -621,7 +630,16 @@ async def chat_completions(request: Request) -> Any:
     payload = _validate_chat_payload(body)
     stream = bool(payload.get("stream", False))
     # R1：本次模式写入 contextvar，调度与响应回写都读它（每请求独立 task，天然隔离）。
-    use_mode(settings.mode_of(payload["model"]) or "low")
+    mode_token = use_mode(settings.mode_of(payload["model"]) or "low")
+    # R2.65：会话亲和的会话键——客户端显式会话 id 优先，其次 API key 哈希。
+    # 显式存局部变量（流式异步生成器会捕获它），contextvar 供同步 build_plan 读。
+    aff_key = ""
+    try:
+        from . import affinity as _aff
+        aff_key = _aff.extract_session_key(request.headers, body)
+        _aff.use_key(aff_key)
+    except Exception:
+        pass
 
     blocked = _daily_cap_block(request)
     if blocked:
@@ -722,6 +740,14 @@ async def chat_completions(request: Request) -> Any:
                 latency.note(route_fields.get("model_name"),
                              route_fields.get("account_label"),
                              latency_ms / 1000.0)
+            except Exception:
+                pass
+            # R2.65：成功后把会话绑到本次账号，下次同会话优先仍走它（保 prompt cache）。
+            # 用局部变量 aff_key（异步生成器可能在不同 context 里跑，不依赖 contextvar）。
+            # 换号重试成功的会话会自然跟到新账号，不会每次先撞坏账号。
+            try:
+                from . import affinity as _aff
+                _aff.bind(aff_key, route_fields["account_label"])
             except Exception:
                 pass
             try:

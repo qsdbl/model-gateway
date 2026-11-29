@@ -322,6 +322,15 @@ async def responses_endpoint(request: Request) -> Any:
     from .app import use_mode
     use_mode(_mode)
 
+    # R2.65：会话亲和（与 chat 端点同一口径）——客户端显式会话 id 优先。
+    aff_key = ""
+    try:
+        from . import affinity as _aff
+        aff_key = _aff.extract_session_key(request.headers, payload)
+        _aff.use_key(aff_key)
+    except Exception:
+        pass
+
     # R2.59：每日积分上限（与 /v1/chat/completions 同一个闸门，两入口口径必须一致）
     from .app import _daily_cap_block
     blocked = _daily_cap_block(request)
@@ -359,6 +368,13 @@ async def responses_endpoint(request: Request) -> Any:
                     platform=chosen_ctx.get("platform") or "",
                     balance=chosen_ctx.get("balance"),
                 )
+            except Exception:
+                pass
+        # R2.65：成功后把会话绑到本次账号，下次同会话优先仍走它（保 prompt cache）。
+        if status == "success" and chosen_ctx.get("account"):
+            try:
+                from . import affinity as _aff
+                _aff.bind(aff_key, chosen_ctx["account"])
             except Exception:
                 pass
         store.finalize_request(

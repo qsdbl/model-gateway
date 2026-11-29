@@ -137,6 +137,13 @@ h1{font-size:22px;line-height:28px;font-weight:700;letter-spacing:.35px}
 .ghead .ghelp{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;
   border:0;background:transparent;color:var(--label-3);cursor:pointer;padding:0;vertical-align:middle}
 .ghead .ghelp:hover{color:var(--accent)}
+/* R2.65：模型顺序列表内搜索框——默认收起只显前 3 个，靠它定位排在后面的模型。 */
+.ordsearch{margin-left:auto;font:inherit;font-size:12px;line-height:16px;height:26px;
+  width:130px;max-width:40%;padding:0 9px;border:1px solid var(--separator);border-radius:8px;
+  background:var(--fill);color:var(--label);outline:none;text-transform:none;letter-spacing:normal}
+.ordsearch::placeholder{color:var(--label-3)}
+.ordsearch:focus{border-color:var(--accent)}
+.orderrow.hidden-search{display:none}
 /* 平台区块展开/收起：与 ghelp 同款图标按钮；箭头方向只交给 CSS，
    JS 只切换 aria-expanded，避免字符与旋转两套来源互相抵消（R2.37 教训）。 */
 .ghead .gcaret{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;
@@ -1346,20 +1353,32 @@ function infoDialog({title,message="",lines=[]}){
   });
 }
 
-/* 单行输入弹窗：返回用户输入（取消返回 null）。样式与 dialog 一致，不用原生 prompt */
+/* 单行输入弹窗：返回用户输入（取消返回 null）。样式与 dialog 一致，不用原生 prompt。
+   R2.65：type="number" 不再用浏览器原生数字框（上下箭头是系统默认外观），
+   改用项目自绘 stepper（− / 文本输入 / +），text 输入保持 inputmode=numeric 调出数字键盘。 */
 function inputDialog({title,message="",label="",value="",placeholder="",
-                       confirmText="保存",type="text",hint=""}){
+                       confirmText="保存",type="text",hint="",min=-Infinity,max=Infinity,step=1}){
   return new Promise(resolve=>{
     const ov=document.getElementById("overlay");
     const box=document.getElementById("alert");
     box.classList.add("wide");
+    const numeric=type==="number";
+    const lo=Number.isFinite(min)?min:-Infinity, hi=Number.isFinite(max)?max:Infinity;
+    const stp=Number(step)>0?Number(step):1;
     box.innerHTML=`
       <div class="head"><h2>${esc(title)}</h2>
         ${message?`<div class="msg">${esc(message)}</div>`:""}</div>
       <div class="field">
         ${label?`<label for="dlgInput">${esc(label)}</label>`:""}
-        <input id="dlgInput" type="${esc(type)}" value="${esc(value)}"
-          placeholder="${esc(placeholder)}" autocapitalize="off" spellcheck="false">
+        ${numeric
+          ? `<div class="stepper" id="dlgStepper">
+               <button type="button" data-dstep="-1" aria-label="减少">−</button>
+               <input id="dlgInput" type="text" inputmode="numeric" value="${esc(value)}"
+                 placeholder="${esc(placeholder)}" aria-label="${esc(label||title)}">
+               <button type="button" data-dstep="1" aria-label="增加">+</button>
+             </div>`
+          : `<input id="dlgInput" type="text" value="${esc(value)}"
+               placeholder="${esc(placeholder)}" autocapitalize="off" spellcheck="false">`}
         ${hint?`<div class="hintline">${esc(hint)}</div>`:""}
         <div class="err" id="dlgErr"></div>
       </div>
@@ -1370,15 +1389,27 @@ function inputDialog({title,message="",label="",value="",placeholder="",
     const input=document.getElementById("dlgInput");
     const err=document.getElementById("dlgErr");
     const close=val=>{ ov.classList.remove("show"); box.classList.remove("wide"); box.innerHTML=""; resolve(val); };
+    const applyStep=d=>{
+      let n=Number(input.value);
+      if(!Number.isFinite(n)) n=lo===-Infinity?0:lo;
+      n=Math.max(lo,Math.min(hi,n+d*stp));
+      input.value=String(n);
+    };
+    box.querySelectorAll("[data-dstep]").forEach(b=>b.onclick=()=>applyStep(Number(b.dataset.dstep)));
     box.querySelector('[data-act="cancel"]').onclick=()=>close(null);
     box.querySelector('[data-act="ok"]').onclick=()=>{
       const v=input.value.trim();
       if(!v){ err.textContent="不能为空"; return; }
+      if(numeric){
+        const n=Number(v);
+        if(!Number.isFinite(n)){ err.textContent="请输入数字"; return; }
+        if(n<lo||n>hi){ err.textContent=`范围 ${lo}–${hi}`; return; }
+      }
       close(v);
     };
     input.addEventListener("keydown",e=>{ if(e.key==="Enter"){ e.preventDefault(); box.querySelector('[data-act="ok"]').click(); } });
     ov.classList.add("show");
-    setTimeout(()=>{ input.focus(); input.select(); },60);
+    setTimeout(()=>{ input.focus(); if(!numeric) input.select(); },60);
   });
 }
 
@@ -1411,7 +1442,9 @@ function smtpDialog(cfg){
         ${f("smtpPass","授权码","","","password","smtpPass")}
         <div class="field"><label><span class="lbl">加密方式</span></label>
           <div style="display:flex;gap:8px;align-items:center">
-            <label style="display:flex;gap:6px;align-items:center;margin:0"><input id="smtpSsl" type="checkbox" ${cfg.ssl?"checked":""} style="width:auto;height:auto"> SSL / TLS</label>
+            <span style="display:flex;gap:8px;align-items:center"><span class="rowlbl">SSL / TLS</span>
+              <button type="button" class="swio" id="smtpSsl"
+                aria-pressed="${cfg.ssl?"true":"false"}" aria-label="SSL / TLS"></button></span>
           </div>
         </div>
       </div>
@@ -1444,13 +1477,15 @@ function smtpDialog(cfg){
         inp.parentElement.classList.toggle("has-val",!!inp.value);
       });
     });
+    const ssl=document.getElementById("smtpSsl");
+    ssl.onclick=()=>ssl.setAttribute("aria-pressed",String(ssl.getAttribute("aria-pressed")!=="true"));
     box.querySelector('[data-act="ok"]').onclick=()=>close({
       smtp_host:document.getElementById("smtpHost").value.trim(),
       smtp_port:document.getElementById("smtpPort").value.trim(),
       smtp_user:document.getElementById("smtpUser").value.trim(),
       smtp_from:document.getElementById("smtpFrom").value.trim(),
       smtp_password:document.getElementById("smtpPass").value,
-      smtp_ssl:document.getElementById("smtpSsl").checked?"1":"0",
+      smtp_ssl:ssl.getAttribute("aria-pressed")==="true"?"1":"0",
     });
     ov.classList.add("show");
   });
@@ -1477,8 +1512,8 @@ function creditAlertDialog(cfg){
         <div class="segsm wrap-seg" id="caSeg">${chips}</div>
         <div class="stepper" id="caCustom" style="margin-top:10px;${isPreset?"display:none":""}">
           <button type="button" data-ca="minus" aria-label="减少">−</button>
-          <input id="caStep" type="number" min="1" max="100000" step="50"
-                 value="${cur}" inputmode="numeric" aria-label="提醒间隔（积分）">
+          <input id="caStep" type="text" inputmode="numeric" value="${cur}"
+                 data-min="1" data-max="100000" data-step="50" aria-label="提醒间隔（积分）">
           <button type="button" data-ca="plus" aria-label="增加">+</button>
         </div>
       </div>
@@ -2967,12 +3002,14 @@ function bindUsage(host,label,day){
   };
 }
 
-/* P41：内部唯一键带平台前缀（平台:账号），显示时去掉——
+/* P41：内部唯一键带平台前缀（qoder:<账号>），显示时去掉——
    左侧平台标签已经能区分，页面上再带前缀反而看不懂。 */
 /* 显示名映射：底层 label（凭据文件名/DB 唯一键/快照 key）保持不变，
-   只在展示层把 CLI username 换成更好读的名字。部署方按自己的账号填这张表。
+   只在展示层把 CLI username 换回旧日报里的手机号掩码，和签到系统
+   /opt/qoder-signin/daily_report.py 的 DISPLAY_NAME 同一套值。
    账号 tab / 切换历史 / 请求列表都走这个函数，口径统一。 */
 /* R1.2：账号显示名唯一口径 —— 与 gateway/display.py 的 DISPLAY_ALIAS 保持同一张表。
+   内部标签必须显示成手机号掩码，不能原样露出（用户已三次指出）。
    改这里必须同步 gateway/display.py（README §14 有约定）。 */
 const DISP_ALIAS={};
 function dispLabel(l){
@@ -2982,9 +3019,9 @@ function dispLabel(l){
   if(/^1\d{10}$/.test(s)) return s.slice(0,3)+"****"+s.slice(-4);
   return s;
 }
-/* R2.46：凭据**文件名**的 stem 也是内部 label（账号.info / 昵称.qoder.json）。
+/* R2.46：凭据**文件名**的 stem 也是内部 label（<主账号>.info / <昵称>.qoder.json）。
    账号行标题早过了 dispLabel，但展开区「凭据→文件」直接显示 filename，
-   把内部 label 原样漏了出来——这是全项目最后一处可见的「主号」。
+   把内部 label 原样漏了出来——这是全项目最后一处可见的内部标签。
    只映射第一个点之前的主干，扩展名（.info / .qoder.json）原样保留。 */
 function dispFile(name){
   const s=String(name||"");
@@ -3206,12 +3243,11 @@ function accountRow(x){
   // 所以 WorkBuddy 余额 0 的账号仍参与调度，不在这里标「不参与」。
   const noRoute = x.in_routing===false;
   const routeNote = noRoute && isQ ? "未授权 · 不参与调度" : "";
-  // R2.64：「已用/今日」已挪到 acc-today 行，这里只留授权状态小字。
+  // R2.65：正常态不写字（「已授权」「余额已读取」都是废话）——只有失败/未授权/
+  // 异常才在小字里提示并配右侧操作按钮。之前小字还重复账号名，把有用信息挤没了。
   let sub = isQ
-      // 小字不再重复账号名（标题已经显示了）——之前是「已授权 · 手机号掩码」，
-      // 同一行出现两次名字，把真正有用的信息挤到右边去了。
-      ? (q.authorized ? "已授权" : "未授权 · 点右侧「授权」")
-      : (x.balance!=null ? "余额已读取" : "余额暂不可用");
+      ? (q.authorized ? "" : "未授权 · 点右侧「授权」")
+      : (x.balance!=null ? "" : "余额暂不可用");
   if(routeNote) sub = sub ? `${sub} · ${routeNote}` : routeNote;
   // R2.42：红色「重新授权」只认后端 renew.needs_reauth（续期失败/凭据已过期）。
   // 不能再用 balance==null 推断「需重新授权」——账单接口 401 与签到接口鉴权口径不同，
@@ -3251,7 +3287,7 @@ function accountRow(x){
   // Qoder 展开后的授权区块（P44）
   const qdetail = isQ ? `
       <div class="sub2">Qoder 授权</div>
-      <div class="kv"><span>状态</span><b>${q.authorized?"已授权":"未授权"}</b></div>
+      ${q.authorized?"":'<div class="kv"><span>状态</span><b>未授权</b></div>'}
       <div class="kv"><span>账号</span><b>${esc(q.username||"—")}</b></div>
       ${q.reason?`<div class="kv"><span>说明</span><b>${esc(q.reason)}</b></div>`:""}
       <div class="kv"><span>登录态</span><b>${esc(q.auth_state||"—")}</b></div>
@@ -3284,7 +3320,7 @@ function accountRow(x){
   return `<div class="row tap${x.active?" active":""}" data-acc="${esc(x.label)}">
     <div class="rmain">
       <div class="rtitle">${platBadge(x.platform,x.platform_label||x.platform)}${esc(x.disp||dispLabel(x.label))}</div>
-      <div class="rsub">${needsReauth?`<span class="reauth-hint">${esc(reauthHint)}</span>`:""}${esc(sub)}</div>
+      ${(needsReauth||sub)?`<div class="rsub">${needsReauth?`<span class="reauth-hint">${esc(reauthHint)}</span>`:""}${esc(sub)}</div>`:""}
       ${todayLine?`<div class="rsub acc-today">${esc(todayLine)}</div>`:""}
     </div>
     <div class="rright">${right}${qbtn}${x.active?'<span class="tick">✓</span>':""}
@@ -3730,7 +3766,7 @@ function importDialog(opts){
         ov.classList.remove("show"); box.classList.remove("wide"); box.innerHTML="";
         // R2.39：扫的是已存在账号 → 提示「已更新登录状态」而非「已添加」。
         const acc=r.account||{};
-        // 账号名一律过 dispLabel：底层 label（如「主号」）是内部标签，
+        // 账号名一律过 dispLabel：底层 label 是内部标签，
         // 展示必须是手机号掩码，别把「主号」露出去。
         const shown=dispLabel(acc.label||"账号");
         // R2.41：导入后端会实测 token。没通过就别再说「已更新登录状态」——
@@ -4011,6 +4047,7 @@ function mailRowHTML(m){
       <div class="tsub">${sub}</div>
     </div>
     <div class="tright">
+      ${m.sendable?`<button type="button" class="tedit" data-msend="${esc(m.id)}" aria-label="立即发送${esc(m.name)}">发送</button>`:""}
       <button type="button" class="tedit" data-mprev="${esc(m.id)}" aria-label="预览${esc(m.name)}">预览</button>
       ${canEdit?`<button type="button" class="tedit" data-medit="${esc(m.id)}" aria-label="编辑${esc(m.name)}模板">编辑</button>`:""}
       <button type="button" class="swio" data-msw="${esc(m.id)}"
@@ -4203,6 +4240,22 @@ function bindTaskSections(){
       const f=document.getElementById("mailPreviewFrame");
       if(f&&f.contentDocument){ f.contentDocument.open(); f.contentDocument.write(await r.text()); f.contentDocument.close(); }
     }catch(e){ toast("预览加载失败："+(e.message||"")); }
+  });
+
+  /* R2.65：可手动发送的邮件（积分消耗提醒/报表）——当场发一封真实数据邮件，
+     带后台深链 token。不写去重 state，点几次发几次。 */
+  document.querySelectorAll("[data-msend]").forEach(b=>b.onclick=async ()=>{
+    const id=b.dataset.msend;
+    const yes=await dialog({title:"立即发送？",
+      message:`马上发一封「${mailName(id)}」到你的收件邮箱（含当前真实数据）。`,
+      confirmText:"发送"});
+    if(!yes) return;
+    b.disabled=true; const old=b.textContent; b.textContent="发送中…";
+    try{
+      const r=await postJSON("mails/"+encodeURIComponent(id)+"/send",{});
+      toast(r.ok?`已发出 · ${r.to||""}`:(r.error||"发送失败"),r.ok?"":"err");
+    }catch(e){ toast("发送失败："+(e.message||""),"err"); }
+    finally{ b.disabled=false; b.textContent=old; }
   });
 
   /* 邮件开关 */
@@ -4919,7 +4972,7 @@ function swDrawFlow(){
      所以左右两侧各加一个角色后缀区分，标签里再把后缀去掉。 */
   const L=n=>"« "+n, R=n=>n+" »";
   const strip=n=>String(n).replace(/^« | »$/g,"");
-  /* R1.3：节点名形如「WB 账号 · hy4flash-free」，一行放不下会被截成
+  /* R1.3：节点名形如「WB <掩码> · hy4flash-free」，一行放不下会被截成
      「hy4f...」。标签改成两行：账号一行、模型一行，各自都短，完整可读。 */
   const twoLine=n=>strip(n).replace(" · ","\n");
   /* R2.27：标签两行显示（账号/模型各一行）。关键教训——series 级 label 的
@@ -5096,10 +5149,10 @@ function renderRequests(items,sw){
 
 /* ==================== 调度（P37） ==================== */
 let SCH={data:null,
-  /* R2.63：默认展开全部——用户两次反馈「hunyuan-chat / 禁用按钮没看到」，
-     根因是默认只显示前 3 行，其余 .folded 被 display:none 藏了。列表带
-     .scroll-list 限高，展开也不会把页面撑爆；想收起点「收起」按钮即可。 */
-  expand:{low:true,high:true}};
+  /* R2.65：默认收起——用户明确要求 low/high 列表默认只显示前 3 个，想看全
+     点「展开全部」。hunyuan-chat 这类排在后面的模型用列表内搜索框定位
+     （SCH.qLow / SCH.qHigh），不必展开整张表。 */
+  expand:{low:false,high:false},qLow:"",qHigh:""};
 /* P41：预览用的请求长度。免费只在一段长度内，长度变了排序也变。 */
 let SCH_TOKENS=200;
 
@@ -5158,7 +5211,7 @@ function bindDailyCap(){
     const c=cur();
     const v=await inputDialog({title:"编辑每日上限",label:"基础上限（积分）",
       message:"这是每天默认的上限；点「+200」加码只当日生效、次日自动归零。",
-      value:String(c.base),type:"number",hint:"范围 1–1000000"});
+      value:String(c.base),type:"number",min:1,max:1000000,step:50,hint:"范围 1–1000000"});
     if(v==null) return;
     const n=Number(v);
     if(!Number.isFinite(n)||n<1||n>1000000){ toast("请输入 1–1000000 之间的数字"); return; }
@@ -5225,8 +5278,8 @@ function pickHTML(id,opts,value,label){
 /* 步进器：值存 input，± 改值并触发 change（沿用各控件原有的 change 监听） */
 function stepperHTML(id,value,min,max,step,label){
   return `<div class="stepper"><button type="button" data-step="-1" aria-label="减少">−</button>
-    <input id="${esc(id)}" type="number" inputmode="numeric" value="${esc(String(value))}"
-      min="${min}" max="${max}" step="${step}" aria-label="${esc(label||id)}">
+    <input id="${esc(id)}" type="text" inputmode="numeric" value="${esc(String(value))}"
+      data-min="${min}" data-max="${max}" data-step="${step}" aria-label="${esc(label||id)}">
     <button type="button" data-step="1" aria-label="增加">+</button></div>`;
 }
 /* 真弹出层：点击按钮在它下方展开，点外面或按 Esc 关闭。
@@ -5467,6 +5520,8 @@ function renderSchedule(d){
       <div class="sv">${pickHTML("lenSel",
         [100,200,500,1000,2000,5000,10000].map(n=>({v:String(n),t:n+" token"})),
         String(Number(d.est_tokens||200)), "预览请求长度")}</div></div>
+    <div class="srow"><div class="sk">会话亲和<small>同一会话固定走同一账号，保住上下文缓存；默认开启</small></div>
+      <div class="sv">${schTgl("session_affinity",d.session_affinity!==false)}</div></div>
     <div class="srow"><div class="sk">免费用完切付费</div>
       <div class="sv">${schTgl("allow_paid",d.allow_paid,"warn")}</div></div>
     <div class="srow"><div class="sk">high 积分预警</div>
@@ -5488,7 +5543,8 @@ function renderSchedule(d){
   /* --- 模型顺序（可拖拽 + 可停用）---
      R2.6：low 区拖拽只改列表显示顺序（ui_low_order，纯 UI，不动免费优先调度）；
      high 区是强模型清单（profiles.high.model_order），标出每个模型在 high 里的优先级。 */
-  h+=`<div class="group"><div class="ghead">模型顺序 · low 模式</div>
+  h+=`<div class="group"><div class="ghead">模型顺序 · low 模式
+      <input class="ordsearch" id="lowSearch" placeholder="搜模型名" value="${esc(SCH.qLow||"")}" autocomplete="off" aria-label="搜索 low 模型"></div>
     <div class="card"><div class="orderlist${SCH.expand.low?" scroll-list":""}" id="orderlist">`;
   if(!lowModels.length){
     h+=`<div class="empty">没有可用的模型目录</div>`;
@@ -5499,7 +5555,11 @@ function renderSchedule(d){
       const isOff=(m.variants||[m]).some(x=>disabled.has(x.model));
       const isManual=(m.variants||[m]).some(x=>d.manual_model_low===x.model);
       const rep=(m.variants||[m])[0].model;  // low 排序与 high 平台开关无关，固定取首个 variant
-      h+=`<div class="orderrow${isOff?" off":""}${isManual?" manual":""}${!SCH.expand.low&&i>=3?" folded":""}" data-model="${esc(rep)}" data-variants="${esc((m.variants||[m]).map(x=>x.model).join(","))}">
+      // R2.65：搜索命中时无视折叠——默认收起只显前 3 个，搜 hunyuan 也能看到排在后面的。
+      const q=(SCH.qLow||"").trim().toLowerCase();
+      const hit=!q||String(rep).toLowerCase().includes(q)||String(m.display_name||"").toLowerCase().includes(q)
+        ||(m.variants||[m]).some(x=>String(x.model).toLowerCase().includes(q));
+      h+=`<div class="orderrow${isOff?" off":""}${isManual?" manual":""}${!hit?" hidden-search":""}${(!SCH.expand.low&&i>=3&&!q)?" folded":""}" data-model="${esc(rep)}" data-disp="${esc(m.display_name||m.model)}" data-variants="${esc((m.variants||[m]).map(x=>x.model).join(","))}">
         <span class="handle" title="拖动排序">⣿</span>
         <span class="omodel">${(m.platforms||[]).map(p=>platBadge(p)).join("")}${freePill(m)}<span class="mname">${esc(m.display_name||m.model)}</span>${isManual?'<span class="pill info">指定</span>':""}${nc?`<span class="pill plain">${nc} 次</span>`:""}</span>
         <span class="ometa">${esc(schMeta(m))}</span>
@@ -5518,6 +5578,7 @@ function renderSchedule(d){
      R2.39：同模型跨平台合并成一行 + 平台角标；未勾选平台的专属模型隐藏；
      底部两行说明收进标题后的问号弹窗。 */
   h+=`<div class="group"><div class="ghead">high 强模型清单 · 勾选启用 · 按优先级排序
+      <input class="ordsearch" id="highSearch" placeholder="搜模型名" value="${esc(SCH.qHigh||"")}" autocomplete="off" aria-label="搜索 high 模型">
       <button type="button" class="ghelp" id="highHelp" title="说明" aria-label="说明">${SVG_HELP}</button></div>
     <div class="card">
     <div class="srow"><div class="sk">启用平台<small>只勾一个平台时，high 严格只用该平台，不可用直接报错不回落</small></div>
@@ -5543,7 +5604,10 @@ function renderSchedule(d){
         `<span class="ptag${hpSet.has(String(p).toLowerCase())?"":" dim"}" data-plat="${esc(String(p).toLowerCase())}" title="${esc(PLAT_FULL[p]||p)}">${esc(PLAT_SHORT[p]||p)}</span>`).join("");
       // 该合并行是否有「属于已启用平台」的 variant；没有则整行隐藏（联动）。
       const shown=(m.variants||[m]).some(x=>hpSet.has(String(x.platform||"workbuddy").toLowerCase()));
-      h+=`<div class="orderrow${inHigh?"":" off"}${!shown?" hidden-plat":""}${!SCH.expand.high&&i>=3?" folded":""}" data-hmodel="${esc(rep)}" data-plats="${esc((m.platforms||[]).join(","))}">
+      const qh=(SCH.qHigh||"").trim().toLowerCase();
+      const hitH=!qh||String(rep).toLowerCase().includes(qh)||String(m.display_name||"").toLowerCase().includes(qh)
+        ||(m.variants||[m]).some(x=>String(x.model).toLowerCase().includes(qh));
+      h+=`<div class="orderrow${inHigh?"":" off"}${!shown?" hidden-plat":""}${!hitH?" hidden-search":""}${(!SCH.expand.high&&i>=3&&!qh)?" folded":""}" data-hmodel="${esc(rep)}" data-disp="${esc(m.display_name||m.model)}" data-variants="${esc((m.variants||[m]).map(x=>x.model).join(","))}" data-plats="${esc((m.platforms||[]).join(","))}">
         <span class="handle" style="cursor:${inHigh?"grab":"default"};opacity:${inHigh?1:.3}">⣿</span>
         <span class="omodel">${badges}${freePill(m)}<span class="mname">${esc(m.display_name||m.model)}</span>${inHigh?`<span class="pill info">high #${rank}</span>`:""}${isManualHigh?'<span class="pill info">high 指定</span>':""}${nc?`<span class="pill plain hminor">${nc} 次</span>`:""}</span>
         <span class="ometa">${esc(schMeta(m))}</span>
@@ -5719,18 +5783,40 @@ function bindSchedule(){
     finally{ hb.disabled=false; hb.textContent=old; }
   });
 
-  /* R2.5：low/high 列表展开/收起（不重新拉接口，只切 DOM class） */
+  /* R2.5：low/high 列表展开/收起（不重新拉接口，只切 DOM class）。
+     R2.65：搜索非空时命中行无视 folded；两者状态独立，互不打架。 */
+  const applyFold=which=>{
+    const list=document.getElementById(which==="low"?"orderlist":"highlist");
+    if(!list) return;
+    const q=String((which==="low"?SCH.qLow:SCH.qHigh)||"").trim().toLowerCase();
+    list.querySelectorAll(".orderrow").forEach((row,i)=>{
+      const matching=!q||[row.dataset.model,row.dataset.hmodel,row.dataset.disp,row.dataset.variants]
+        .some(v=>String(v||"").toLowerCase().includes(q));
+      row.classList.toggle("hidden-search",!matching);
+      row.classList.toggle("folded",!SCH.expand[which]&&i>=3&&!q);
+    });
+  };
   document.querySelectorAll("[data-expand]").forEach(b=>b.addEventListener("click",()=>{
     const which=b.dataset.expand;
     SCH.expand[which]=!SCH.expand[which];
     const list=document.getElementById(which==="low"?"orderlist":"highlist");
-    if(list){
-      list.classList.toggle("scroll-list",SCH.expand[which]);
-      list.querySelectorAll(".orderrow").forEach((row,i)=>row.classList.toggle("folded",!SCH.expand[which]&&i>=3));
-    }
+    if(list) list.classList.toggle("scroll-list",SCH.expand[which]);
+    applyFold(which);
     const n=list?list.querySelectorAll(".orderrow").length:0;
     b.textContent=SCH.expand[which]?"收起 ▲":("展开全部 "+n+" 个 ▼");
   }));
+  /* R2.65：列表内搜索——只切 class，不重绘、不丢拖拽/滚动状态。 */
+  const bindOrdSearch=(id,which)=>{
+    const el=document.getElementById(id);
+    if(!el) return;
+    el.oninput=()=>{
+      const v=el.value;
+      if(which==="low") SCH.qLow=v; else SCH.qHigh=v;
+      applyFold(which);
+    };
+  };
+  bindOrdSearch("lowSearch","low");
+  bindOrdSearch("highSearch","high");
 
   /* R2.6：恢复自动排序。low 清 ui_low_order（纯 UI，不碰调度）。
      high 不加此按钮——那份清单是用户配置的强模型本身，不是可恢复的默认值。 */

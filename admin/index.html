@@ -558,7 +558,10 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
 .dbseg button{border:1px solid var(--fill);background:none;color:var(--label-3);
   font-size:11px;line-height:15px;padding:1px 7px;cursor:pointer}
 .dbseg button[aria-pressed="true"]{background:var(--accent);color:var(--surface);border-color:var(--accent)}
-.dbars{display:flex;align-items:flex-end;gap:2px;height:58px}
+/* R2.58：柱状下钻同样要给峰值标签留顶部空间——最高柱顶距容器仅 1px，
+   标签（bottom:calc(100%+3px) + 高 14px）向上伸出约 16px，撞进上方 .drillhead
+   按钮行。留 22px 与折线 .dline 一致、视觉统一。 */
+.dbars{display:flex;align-items:flex-end;gap:2px;height:58px;margin-top:22px}
 /* R2.55：下钻柱状——容器 relative 让峰值数值贴柱顶（bottom 按柱高内联） */
 .dbucket{flex:1 1 0;min-width:0;height:100%;position:relative;
   display:flex;flex-direction:column;justify-content:flex-end;align-items:center}

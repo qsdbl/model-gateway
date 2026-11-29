@@ -1445,6 +1445,69 @@ class Store:
             "models": order,
         }
 
+    def usage_model_breakdown(
+        self, model_name: str, day: str | None = None,
+        account_label: str | None = None,
+    ) -> dict[str, Any]:
+        """某模型某天的消耗分布（R2.65：点模型分布行弹窗用）。
+
+        一次返回两个正交维度，避免前端拉全天明细自己聚合：
+          · by_account：这个模型的积分/请求/token 落在哪几个账号；
+          · by_hour   ：这个模型在一天 24 小时里怎么分布。
+        必须按 **model_name** 过滤——注意不能复用 _usage_model_filter()，那个
+        过滤的是 public_model（对外档位名，如 gpt-5.5），而模型分布页显示的是
+        真实 model_name（如 hy4std），两者对不上。
+        credit 只在拿到上游真实扣费时才计，known 单独计数，拿不到不估算。
+        """
+        day = day or time.strftime("%Y-%m-%d")
+        acct_sql = "account_label=? AND " if account_label is not None else ""
+        base_params: list[Any] = (
+            ([account_label] if account_label is not None else []) + [model_name, day]
+        )
+        with self._lock:
+            acc_rows = self._conn.execute(
+                """SELECT account_label, platform,
+                          count(*) AS n,
+                          sum(coalesce(actual_credit, 0)) AS credit,
+                          sum(CASE WHEN actual_credit IS NOT NULL THEN 1 ELSE 0 END) AS known,
+                          sum(coalesce(token_estimate, 0)) AS tokens
+                   FROM requests
+                   WHERE """ + acct_sql + "model_name=? AND date(created_at,'unixepoch','localtime')=?\n"
+                "                   GROUP BY account_label, platform ORDER BY credit DESC",
+                tuple(base_params),
+            ).fetchall()
+            hour_rows = self._conn.execute(
+                """SELECT strftime('%H', datetime(created_at,'unixepoch','localtime')) AS h,
+                          count(*) AS n,
+                          sum(coalesce(actual_credit, 0)) AS credit,
+                          sum(CASE WHEN actual_credit IS NOT NULL THEN 1 ELSE 0 END) AS known,
+                          sum(coalesce(token_estimate, 0)) AS tokens
+                   FROM requests
+                   WHERE """ + acct_sql + "model_name=? AND date(created_at,'unixepoch','localtime')=?\n"
+                "                   GROUP BY h ORDER BY h",
+                tuple(base_params),
+            ).fetchall()
+        by_account = [
+            {"label": r["account_label"] or "unknown", "platform": r["platform"] or "",
+             "requests": int(r["n"] or 0), "credit": round(float(r["credit"] or 0), 4),
+             "credit_known": int(r["known"] or 0), "tokens": int(r["tokens"] or 0)}
+            for r in acc_rows
+        ]
+        by_hour = [
+            {"hour": f"{int(r['h'] or 0):02d}", "requests": int(r["n"] or 0),
+             "credit": round(float(r["credit"] or 0), 4),
+             "credit_known": int(r["known"] or 0), "tokens": int(r["tokens"] or 0)}
+            for r in hour_rows
+        ]
+        return {
+            "model": model_name, "day": day,
+            "requests": sum(a["requests"] for a in by_account),
+            "credit": round(sum(a["credit"] for a in by_account), 4),
+            "credit_known": sum(a["credit_known"] for a in by_account),
+            "tokens": sum(a["tokens"] for a in by_account),
+            "by_account": by_account, "by_hour": by_hour,
+        }
+
     def usage_hour_detail(
         self, account_label: str | None, day: str, hour: str,
         limit: int = 200, model: str | None = None,

@@ -777,6 +777,25 @@ async def api_usage_hour(request: Request) -> dict:
     }
 
 
+@admin.get("/usage/model-breakdown")
+async def api_usage_model_breakdown(request: Request) -> dict:
+    """某模型某天按账号/按小时的消耗分布（R2.65：点模型分布行弹窗用）。
+
+    model 参数是真实 model_name（如 hy4std），不是对外档位名 public_model。
+    label="__all__" = 全账号汇总。
+    """
+    require_admin_token(request)
+    model = (request.query_params.get("model") or "").strip()
+    if not model:
+        raise HTTPException(status_code=400, detail="model required")
+    label = (request.query_params.get("label") or "").strip()
+    day = (request.query_params.get("date") or "").strip() or None
+    if day and len(day) != 10:
+        raise HTTPException(status_code=400, detail="date must be YYYY-MM-DD")
+    acct = None if label in ("", "__all__") else label
+    return {"ok": True, **store.usage_model_breakdown(model, day, acct)}
+
+
 # ---------- 扫码添加账号（P27） ----------
 # 平台没有开放的「扫码换 token」接口，唯一入口是 CLI 的登录流程（pty 里给一个
 # copilot.tencent.com/login?state=… 链接，登录完把凭据写到 local_storage）。

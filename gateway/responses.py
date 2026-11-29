@@ -322,6 +322,12 @@ async def responses_endpoint(request: Request) -> Any:
     from .app import use_mode
     use_mode(_mode)
 
+    # R2.59：每日积分上限（与 /v1/chat/completions 同一个闸门，两入口口径必须一致）
+    from .app import _daily_cap_block
+    blocked = _daily_cap_block(request)
+    if blocked:
+        raise HTTPException(status_code=429, detail=blocked)
+
     # P8 修复 BUG-2：记录请求提前到校验之前，失败/404 也能落库审计
     req_id = store.record_request(
         public_model=model,
@@ -399,7 +405,8 @@ async def responses_endpoint(request: Request) -> Any:
     store.attach_route(req_id, **fields)
     chosen_ctx.update(account=chosen.account_label, platform=chosen.platform,
                       balance=chosen.balance)
-    # R2.52：与 chat 端点一致——只有免费池耗尽才发。
+    # R2.52 提醒（low）：与 chat 端点一致——只有免费池 free_pairs==0 才发。
+    # 单次免费模型超时回落付费不算（免费池仍有账号，不该打扰）。
     if _mode == "low" and chosen.est_cost is not None and chosen.est_cost > 0:
         try:
             from . import notify
@@ -407,15 +414,15 @@ async def responses_endpoint(request: Request) -> Any:
             if exhausted:
                 from .scheduler import free_fallback_summary
                 notify.note_paid_start(
-                model=chosen.model_name, account=chosen.account_label,
-                cost=chosen.est_cost, balance=chosen.balance,
-                daily_total=store.credit_today(),
-                price_factor=chosen.price_factor,
-                choose_reason=plan.reason,
-                free_alternatives=free_fallback_summary(plan.rejected),
-                platform=chosen.platform,
-                free_pool_status=_fp_status,
-            )
+                    model=chosen.model_name, account=chosen.account_label,
+                    cost=chosen.est_cost, balance=chosen.balance,
+                    daily_total=store.credit_today(),
+                    price_factor=chosen.price_factor,
+                    choose_reason=plan.reason,
+                    free_alternatives=free_fallback_summary(plan.rejected),
+                    platform=chosen.platform,
+                    free_pool_status=_fp_status,
+                )
         except Exception:
             pass
     # P36：事实块（说清当前实际用的模型）

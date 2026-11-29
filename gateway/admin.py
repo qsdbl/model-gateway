@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import HTMLResponse
 
 from .admin_auth import require_admin_token
 from .app import UPSTREAM, get_candidates, router  # noqa: F401
@@ -40,7 +41,7 @@ def platform_label(pid: str | None) -> str:
 
 
 def _display_name(label: str) -> str:
-    """展示名统一走 display.display_label（含可配置的昵称映射）。"""
+    """展示名统一走 daily_report._mask_phone（昵称 → 手机号掩码）。"""
     from . import daily_report
     return daily_report._mask_phone(label)
 
@@ -575,7 +576,7 @@ def _accounts_rich() -> list[dict]:
             "inference": authorized,
             "qoder": {
                 "authorized": authorized,
-                # username 展示口径与账号行标题一致（nick → 掩码手机号），
+                # username 展示口径与账号行标题一致（昵称 → 手机号掩码），
                 # CLI 的原始 username 仍是底层标识，不改动。
                 "username": _display_name(st.get("username") or ""),
                 "uid": st.get("uid"),
@@ -642,7 +643,7 @@ def _accounts_rich() -> list[dict]:
     # R2.44 删掉了「没锁就标余额最多的那个为 active」的兜底：前端把这个字段当
     # 「已锁定到 X」用（锁定卡 + ✓ + 隐藏「锁定此账号」按钮），而它以前在没有
     # 任何锁的时候也会亮一个（余额最高的那个号）。用户点「恢复自动调度」后
-    # 页面立刻冒出一个从没锁过的账号名——它就是当时余额最高的那个号，
+    # 页面立刻冒出一个「已锁定到 134…」——那只是当时余额最高的号，
     # 纯属兜底兜出来的幽灵锁定。没有锁就一个都不亮。
     if active:
         for r in rows:
@@ -672,7 +673,9 @@ def _accounts_rich() -> list[dict]:
 
 def _empty_usage() -> dict:
     return {"today": 0.0, "d7": 0.0, "d30": 0.0, "total": 0.0,
-            "requests": 0, "last_at": None, "daily": []}
+            "requests": 0, "last_at": None, "daily": [],
+            # R2.60：账号行收起态展示今日 token / 请求数
+            "today_requests": 0, "today_tokens": 0}
 
 
 @admin.get("/usage/day")
@@ -951,7 +954,7 @@ async def api_remove_account(request: Request) -> dict:
         cred_dir = Path(__file__).resolve().parent.parent / cred_dir
     candidates = [cred_dir / f"{label}.info"]
     if platform == "qoder":
-        # qoder:<掩码> → 凭据文件用裸标签
+        # qoder:<账号> → 凭据文件用裸标签 <账号>.qoder.json
         bare = label.split(":", 1)[1] if ":" in label else label
         candidates.append(cred_dir / f"{bare}.qoder.json")
     for path in candidates:
@@ -1155,6 +1158,171 @@ async def api_models(request: Request) -> dict:
             "recent_schedule": recent,
             "mode": mode,
             "manual_model": _current_manual_model(mode)}
+
+
+def _temp_disabled_models() -> list[dict]:
+    """R2.60：当前「临时禁用」的模型（来自 cooldowns 里带临时禁用标记的行）。
+
+    按 model 聚合：一个模型可能在多个账号上被禁用，前端只关心「这个模型能不能用」，
+    所以给出最早解禁的时间 + 影响到的账号数。
+    """
+    import time as _t
+
+    from . import scheduler as SCHED
+    from .store import store
+
+    now = _t.time()
+    agg: dict[str, dict] = {}
+    try:
+        rows = store.list_cooldowns(now)
+    except Exception:
+        return []
+    for r in rows:
+        if not SCHED._is_temp_disabled(r.get("reason")):
+            continue
+        mid = str(r.get("model_name") or "")
+        if not mid:
+            continue
+        it = agg.setdefault(mid, {"model": mid, "until_at": float(r["until_at"]),
+                                  "accounts": 0})
+        it["until_at"] = min(it["until_at"], float(r["until_at"]))
+        it["accounts"] += 1
+    return sorted(agg.values(), key=lambda x: x["model"])
+
+
+def _model_dispatch_state() -> dict[str, str]:
+    """{小写 model id: 'temp'|'perm'}，给模型列表/实际调度区打「已禁用」徽标用。"""
+    state: dict[str, str] = {}
+    try:
+        cfg = router.load_config()
+        for mid in (cfg.get("disabled_models") or []):
+            state[str(mid).lower()] = "perm"
+    except Exception:
+        pass
+    for it in _temp_disabled_models():
+        state.setdefault(str(it["model"]).lower(), "temp")
+    return state
+
+
+def _model_dispatch_info() -> dict:
+    """R2.60：模型页要的两块数据——临时禁用清单 + 各模型禁用状态。"""
+    return {
+        "temp_disabled": _temp_disabled_models(),
+        "dispatch_state": _model_dispatch_state(),
+    }
+
+
+@admin.post("/models/dispatch")
+async def api_model_dispatch(request: Request) -> dict:
+    """R2.60：禁用 / 恢复某个模型参与调度。
+
+    body: {model, action: "temp"|"perm"|"restore", hours?: 24}
+
+    - temp    → 写 cooldowns（不是 disabled_models），到点自动恢复；不跳页面刷新；
+    - perm    → 写 disabled_models，路由页那一行同步显示「已停用」；
+    - restore → 两处一起清掉（临时禁用可能同时存在多个账号，全部清）。
+
+    R2.60 同时修了「路由页点启用/停用整页跳动」：这个接口只返回新状态，
+    前端就地改按钮与徽标，不再 load("routes") 重绘整个页面。
+    """
+    require_admin_token(request)
+    import time as _t
+
+    from . import scheduler as SCHED
+    from .store import store
+
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="invalid json")
+    body = body or {}
+    model = str(body.get("model") or "").strip()
+    action = str(body.get("action") or "").strip().lower()
+    if not model:
+        raise HTTPException(status_code=400, detail="model required")
+    if action not in ("temp", "perm", "restore"):
+        raise HTTPException(status_code=400, detail="action must be temp|perm|restore")
+
+    cfg = router.load_config()
+    disabled = [str(x) for x in (cfg.get("disabled_models") or [])]
+    same = lambda a, b: str(a).lower() == str(b).lower()  # noqa: E731
+
+    if action == "restore":
+        disabled = [x for x in disabled if not same(x, model)]
+        cfg["disabled_models"] = disabled
+        router.save_config(cfg)
+        removed = 0
+        try:
+            for label in [r.get("account_label") for r in store.list_cooldowns()
+                          if same(r.get("model_name") or "", model)
+                          and SCHED._is_temp_disabled(r.get("reason"))]:
+                if label:
+                    store.clear_cooldown(str(label), model)
+                    removed += 1
+        except Exception:
+            pass
+        return {"ok": True, "action": action, "model": model,
+                "labels": [r.get("account_label") for r in store.list_cooldowns()
+                           if same(r.get("model_name") or "", model)],
+                "cleared_accounts": removed,
+                **_model_dispatch_info()}
+
+    if action == "perm":
+        if not any(same(x, model) for x in disabled):
+            disabled.append(model)
+        cfg["disabled_models"] = disabled
+        router.save_config(cfg)
+        # 永久禁用时把残留的临时禁用一起清掉，免得「恢复了临时、永久还拦着」的困惑。
+        try:
+            for r in store.list_cooldowns():
+                if same(r.get("model_name") or "", model) and \
+                        SCHED._is_temp_disabled(r.get("reason")):
+                    store.clear_cooldown(str(r.get("account_label") or ""), model)
+        except Exception:
+            pass
+        return {"ok": True, "action": action, "model": model, **_model_dispatch_info()}
+
+    # temp：写冷却表，默认 24 小时
+    try:
+        hours = float(body.get("hours") or SCHED.TEMP_DISABLE_HOURS_DEFAULT)
+    except (TypeError, ValueError):
+        hours = SCHED.TEMP_DISABLE_HOURS_DEFAULT
+    hours = max(0.5, min(24 * SCHED.TEMP_DISABLE_MAX_DAYS, hours))
+    until = _t.time() + hours * 3600
+    reason = f"{SCHED.TEMP_DISABLE_PREFIX}（{hours:g} 小时）"
+    # 只对「当前真能参与调度」的账号写冷却：给读不到账单的账号写没意义，
+    # 反过来还会在账号页显示一串莫名的冷却行。
+    # 口径与 scheduler._candidate_pool 一致：WB / Qoder 的 known_accounts()
+    # 都是 {label: path}，取 keys() 才是冷却表里的 account_label。
+    labels: list[str] = []
+    try:
+        from .workbuddy_upstream import known_accounts
+        from . import qoder_upstream as qu
+
+        for lb in list(known_accounts().keys()) + list(qu.known_accounts().keys()):
+            if lb not in labels:
+                labels.append(lb)
+    except Exception:
+        labels = []
+    if not labels:
+        # 兜底：凭据目录读不到时用库里已登记的账号，宁可少写也别一个都不写。
+        labels = [r["label"] for r in store.list_accounts() if r.get("label")]
+    for label in labels:
+        try:
+            store.set_cooldown(str(label), model, until, reason)
+        except Exception:
+            pass
+    store.log_schedule("dispatch", f"{model} 临时禁用 {hours:g} 小时（{len(labels)} 个账号）",
+                       "info")
+    return {"ok": True, "action": action, "model": model, "until_at": until,
+            "hours": hours, **_model_dispatch_info()}
+
+
+@admin.get("/models/dispatch")
+async def api_model_dispatch_list(request: Request) -> dict:
+    """R2.60：临时禁用的模型清单（模型页顶部「恢复默认」按钮据此显示）。"""
+    require_admin_token(request)
+    return {"ok": True, **_model_dispatch_info()}
 
 
 def _current_manual_model(mode: str = "low") -> str | None:
@@ -1480,6 +1648,30 @@ async def api_schedule(request: Request) -> dict:
         # P49：当前上游模型 + 账号，和顶栏/模型页/接入页同一口径。
         "active_model": _active_upstream_model(),
         "active_account": _active_upstream_account(),
+        # R2.59：每日积分消耗上限（策略区第一行）。today 是当天已消耗，
+        # 两个平台各自累计、不混加，前端按比例画进度条。
+        "daily_credit_cap": _daily_cap_view(),
+    }
+
+
+def _daily_cap_view() -> dict[str, Any]:
+    """策略区「每日积分消耗上限」的展示数据（已消耗 + 配置）。"""
+    from .store import store
+
+    cfg = router.load_config().get("daily_credit_cap") or {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    try:
+        by_platform = store.credit_today_by_platform()
+    except Exception:
+        by_platform = {}
+    return {
+        "enabled": bool(cfg.get("enabled", False)),
+        "limit": float(cfg.get("limit", 200) or 200),
+        "today": {
+            "workbuddy": float(by_platform.get("workbuddy", 0.0) or 0.0),
+            "qoder": float(by_platform.get("qoder", 0.0) or 0.0),
+        },
     }
 
 
@@ -1632,6 +1824,24 @@ async def api_save_schedule(request: Request) -> dict:
         cfg["low_balance_alert"] = alert
     if "hidden_models" in body and isinstance(body["hidden_models"], list):
         cfg["hidden_models"] = [str(x) for x in body["hidden_models"]]
+    # R2.59：每日积分消耗上限。limit 只允许正整数（前端「+200」是累加，
+    # 每次都给绝对新值，这里不做加法——避免两个标签页连点算两遍）。
+    if "daily_credit_cap" in body and isinstance(body["daily_credit_cap"], dict):
+        cap = dict(cfg.get("daily_credit_cap") or {})
+        patch = body["daily_credit_cap"]
+        if "limit" in patch:
+            try:
+                limit = int(float(patch["limit"]))
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="cap limit must be a number")
+            if limit < 1 or limit > 1000000:
+                raise HTTPException(status_code=400, detail="cap limit out of range")
+            cap["limit"] = limit
+        if "enabled" in patch:
+            cap["enabled"] = bool(patch["enabled"])
+        cap.setdefault("limit", 200)
+        cap.setdefault("enabled", False)
+        cfg["daily_credit_cap"] = cap
 
     router.save_config(cfg)
     return {"ok": True, **cfg, "models": _model_view()}
@@ -1968,7 +2178,7 @@ def _active_upstream() -> dict[str, Any]:
     """全站唯一的「当前上游」口径来源（P49）：模型 + 账号一体。
 
     返回调度器此刻实际会选的那个候选：
-      {"model": "hy4flash-free", "account": "<账号掩码>",
+      {"model": "hy4flash-free", "account": "<账号>",
        "platform": "workbuddy", "platform_label": "WorkBuddy"}
 
     P49 之前只统一了**模型**口径（P40 接入页 → P48 模型页 → P49 顶栏/路由页），
@@ -2242,8 +2452,10 @@ async def api_get_credit_alert(request: Request) -> dict:
     cfg = (router.load_config().get("credit_alert") or {})
     if not isinstance(cfg, dict):
         cfg = {}
-    return {"enabled": bool(cfg.get("enabled", True)),
-            "step": float(cfg.get("step", 100) or 100)}
+    return {
+        "enabled": bool(cfg.get("enabled", True)),
+        "step": float(cfg.get("step", 100) or 100),
+    }
 
 
 @admin.post("/credit-alert")
@@ -2261,9 +2473,52 @@ async def api_set_credit_alert(request: Request) -> dict:
         raise HTTPException(status_code=400, detail="invalid step")
     if step <= 0 or step > 100000:
         raise HTTPException(status_code=400, detail="step out of range")
-    cfg["credit_alert"] = {"enabled": bool(body.get("enabled", True)), "step": step}
+    cfg["credit_alert"] = {
+        "enabled": bool(body.get("enabled", True)),
+        "step": step,
+    }
     router.save_config(cfg)
     return {"ok": True, **cfg["credit_alert"]}
+
+
+@admin.post("/credit-report/send")
+async def api_credit_report_send(request: Request) -> dict:
+    """R2.59：手动发一封「当前积分消耗情况」邮件（积分消耗提醒弹窗里的按钮）。"""
+    from .admin_auth import magic_recipient, mask_email
+    from . import notify
+
+    require_admin_token(request)
+    to = magic_recipient()
+    if not to:
+        return {"ok": False, "error": "还没设置收件邮箱"}
+    base = str(request.base_url).rstrip("/")
+    try:
+        from .admin_auth import absolute_base
+
+        base = absolute_base(request)
+    except Exception:
+        pass
+    link = f"{base}/admin?tab=routes"
+    token = (settings.admin_token or "").strip()
+    if token:
+        import urllib.parse
+
+        link += "&token=" + urllib.parse.quote(token, safe="")
+    ok = notify.send_credit_report(cta="打开管理后台", link=link)
+    if not ok:
+        return {"ok": False, "to": mask_email(to),
+                "error": "邮件没发出去：检查发件邮箱配置"}
+    return {"ok": True, "to": mask_email(to)}
+
+
+@admin.get("/credit-report/preview")
+def api_credit_report_preview(request: Request) -> HTMLResponse:
+    """R2.59：邮件预览（浏览器里直接看渲染效果，不发信、不产生任何记录）。"""
+    from . import notify
+
+    require_admin_token(request)
+    html = notify.credit_report_preview_html(link="#")
+    return HTMLResponse(html)
 
 
 @admin.post("/security/email/test")
@@ -2373,3 +2628,142 @@ def api_quota_run(request: Request) -> dict:
                                force=force)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+# ---------------------------------------------------------------------------
+# R2.61：定时任务 & 邮件的统一管理（「安全」页两个新区）
+# ---------------------------------------------------------------------------
+@admin.get("/tasks")
+def api_tasks(request: Request) -> dict:
+    """定时任务 + 邮件两份清单（含当前开关/间隔/上次运行）。"""
+    require_admin_token(request)
+    from . import background, tasks as TASKS
+
+    snap = TASKS.snapshot()
+    try:
+        snap["runner"] = background.status()
+    except Exception:
+        snap["runner"] = {}
+    return {"ok": True, **snap}
+
+
+@admin.post("/tasks/{task_id}")
+async def api_task_update(task_id: str, request: Request) -> dict:
+    """改一个任务的开关 / 间隔 / 每日时刻 / 隔天天数。
+
+    **不重启服务**：后台线程每轮都重读状态，下一轮就按新值跑。
+    """
+    require_admin_token(request)
+    from . import tasks as TASKS
+
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="invalid json")
+    try:
+        state = TASKS.set_task(task_id, body or {})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "state": state, **TASKS.snapshot()}
+
+
+@admin.post("/tasks/{task_id}/run")
+def api_task_run(task_id: str, request: Request) -> dict:
+    """手动立即跑一次（调试用，也让用户能验证「改完真的会跑」）。"""
+    require_admin_token(request)
+    from . import background as BG
+    from . import tasks as TASKS
+
+    runners = {
+        "probe": BG._refresh_probes,
+        "health": BG._run_health_probe,
+        "freepool": BG._refresh_free_pool,
+        "freewatch": BG._check_free_pool_available,
+        "renew": BG._renew_credentials,
+        "cleanup": BG._cleanup,
+        "signin": lambda: BG._maybe_signin({}),
+        "quota": lambda: BG._maybe_watch_quota({}),
+    }
+    fn = runners.get(task_id)
+    if not fn:
+        raise HTTPException(status_code=404, detail="unknown task")
+    try:
+        result = fn()
+        TASKS.mark_run(task_id, "手动触发")
+        return {"ok": True, "result": result if isinstance(result, dict) else {}}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+@admin.post("/mails/{mail_id}")
+async def api_mail_update(mail_id: str, request: Request) -> dict:
+    """开关一封邮件（停发某类提醒）。"""
+    require_admin_token(request)
+    from . import tasks as TASKS
+
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="invalid json")
+    try:
+        TASKS.set_mail(mail_id, bool((body or {}).get("enabled", True)))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, **TASKS.snapshot()}
+
+
+@admin.get("/mails/{mail_id}/template")
+def api_mail_template_get(mail_id: str, request: Request) -> dict:
+    """读某封邮件的可编辑模板（标题 + 正文）+ 默认值 + 可用变量。"""
+    require_admin_token(request)
+    from . import mailtpl, tasks as TASKS
+
+    if mail_id not in TASKS.MAIL_INDEX:
+        raise HTTPException(status_code=404, detail="unknown mail")
+    meta = TASKS.MAIL_INDEX[mail_id]
+    return {
+        "ok": True,
+        "id": mail_id,
+        "name": meta["name"],
+        "editable": bool(meta.get("editable")),
+        "vars": [{"key": k, "label": lb} for k, lb in meta.get("vars", [])],
+        "template": mailtpl.load_template(mail_id),
+        "default": mailtpl.default_template(mail_id),
+    }
+
+
+@admin.post("/mails/{mail_id}/template")
+async def api_mail_template_save(mail_id: str, request: Request) -> dict:
+    """保存模板；body {subject, body, reset:true} —— reset 表示恢复默认。"""
+    require_admin_token(request)
+    from . import mailtpl, tasks as TASKS
+
+    if mail_id not in TASKS.MAIL_INDEX:
+        raise HTTPException(status_code=404, detail="unknown mail")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="invalid json")
+    body = body or {}
+    if body.get("reset"):
+        return {"ok": True, "template": mailtpl.reset_template(mail_id)}
+    try:
+        tpl = mailtpl.save_template(mail_id, subject=str(body.get("subject") or ""),
+                                    body=str(body.get("body") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "template": tpl}
+
+
+@admin.get("/mails/{mail_id}/preview")
+def api_mail_template_preview(mail_id: str, request: Request,
+                             subject: str = "", body: str = "") -> HTMLResponse:
+    """渲染预览。带 subject/body 时用**未保存的草稿**渲染（编辑时实时看效果）。"""
+    require_admin_token(request)
+    from . import mailtpl, tasks as TASKS
+
+    if mail_id not in TASKS.MAIL_INDEX:
+        raise HTTPException(status_code=404, detail="unknown mail")
+    if subject or body:
+        return HTMLResponse(mailtpl.preview_html(mail_id, subject=subject, body=body))
+    return HTMLResponse(mailtpl.preview_html(mail_id))

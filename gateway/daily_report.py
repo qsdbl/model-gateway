@@ -1,6 +1,6 @@
 """每日签到日报（P46）：网关侧自动签到 + 积分核对 + 邮件卡片。
 
-在网关侧自行生成，账号来源为网关自己的
+从独立的签到脚本迁移到网关侧，账号来源改为网关自己的
 凭据目录（`credentials/*.info` / `credentials/*.qoder.json`），不再读签到系统的
 accounts 目录、不再拉起 `check_all.py` 子进程。
 
@@ -444,14 +444,24 @@ def run(mail: bool = True) -> dict[str, Any]:
             Path(dump).write_text(body, encoding="utf-8")
         except Exception:
             pass
-    sent = send_mail(subject, body) if mail else False
+    # R2.61：受「安全 → 邮件」的开关控制。开关关掉 = 用户不想收这封，
+    # 与 `mail=False` 同义：不发、也不进重试循环。
+    _mail_on = True
+    try:
+        from . import tasks as _T
+
+        _mail_on = _T.mail_enabled("daily_report")
+    except Exception:
+        _mail_on = True
+    want_mail = bool(mail) and _mail_on
+    sent = send_mail(subject, body) if want_mail else False
     # P49：`_done` = 「今天这一轮彻底做完」。
-    #   · 没要求发信（mail=False）        → 做完
+    #   · 没要求发信（mail=False 或该类邮件已关） → 做完
     #   · 邮件压根没配置                   → 本来就不发，做完（否则无限重试）
     #   · 邮件发出成功                     → 做完
     #   · 邮件配置了但发送失败             → 不做完，让当天的自动窗口还能重试
     #     （最多 MAIL_MAX_TRIES 次，避免 SMTP 长期故障时无限循环）
-    mail_failed = bool(mail) and not sent and mail_configured()
+    mail_failed = want_mail and not sent and mail_configured()
     tries = int(old_today.get("_mail_tries") or 0)
     if mail_failed:
         tries += 1

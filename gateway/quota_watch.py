@@ -232,6 +232,14 @@ def run(now: datetime.datetime | None = None, *,
 
     send_fn = daily_report.send_mail if send is None else (
         daily_report.send_mail if send is True else (lambda *_a: False) if send is False else send)
+    # R2.61：受「安全 → 邮件」开关控制；关掉只停发信，采集照常（数据不留空档）。
+    try:
+        from . import tasks as _T
+
+        if not _T.mail_enabled("quota_summary"):
+            send_fn = lambda *_a: False  # noqa: E731
+    except Exception:
+        pass
 
     snaps = collect()
     changes: list[dict[str, Any]] = []

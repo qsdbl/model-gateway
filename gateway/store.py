@@ -1089,7 +1089,8 @@ class Store:
         since = time.time() - days * 86400
         with self._lock:
             rows = self._conn.execute(
-                "SELECT account_label, created_at, actual_credit, status FROM requests "
+                "SELECT account_label, created_at, actual_credit, status, prompt_tokens "
+                "FROM requests "
                 "WHERE created_at >= ? AND account_label IS NOT NULL",
                 (since,),
             ).fetchall()
@@ -1102,6 +1103,9 @@ class Store:
             b = buckets.setdefault(label, {
                 "total": 0.0, "today": 0.0, "d7": 0.0, "d30": 0.0,
                 "requests": 0, "last_at": None, "daily": {},
+                # R2.60：账号行收起态要直接给「今日多少 token / 多少次请求」，
+                # 只在有真实 usage 的请求上累加（上游没给就是 0，不估算）。
+                "today_requests": 0, "today_tokens": 0,
             })
             credit = float(r["actual_credit"] or 0.0)
             b["requests"] += 1
@@ -1111,6 +1115,8 @@ class Store:
                 b["d7"] += credit
             if day == today_key:
                 b["today"] += credit
+                b["today_requests"] += 1
+                b["today_tokens"] += int(r["prompt_tokens"] or 0)
             b["daily"][day] = b["daily"].get(day, 0.0) + credit
             if b["last_at"] is None or r["created_at"] > b["last_at"]:
                 b["last_at"] = r["created_at"]
@@ -1541,6 +1547,24 @@ class Store:
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
                 (key, value, time.time()),
             )
+
+    # R2.61：定时任务开关/间隔、邮件开关、邮件模板都存 settings 表（JSON 值）。
+    # 读坏了返回 None，调用方一律回落默认值——不能因为一段 JSON 损坏就把任务停了。
+    def get_admin_state(self, key: str):
+        import json
+
+        raw = self.get_setting("state:" + key, "")
+        if not raw:
+            return None
+        try:
+            return json.loads(raw)
+        except Exception:
+            return None
+
+    def set_admin_state(self, key: str, value) -> None:
+        import json
+
+        self.set_setting("state:" + key, json.dumps(value, ensure_ascii=False))
 
     # ---------- 邮件登录链接（P20） ----------
     def create_magic(self, token_id: str, *, ip: str, ua: str, ttl: float) -> None:

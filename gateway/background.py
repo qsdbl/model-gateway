@@ -1,13 +1,20 @@
-"""后台维护任务（P33/P34）：定时同步账号、刷新探针、清理过期状态。
+"""后台维护任务：刷新探针、自动签到、凭据续期、清理过期状态。
 
 为什么需要后台线程：
-- **账号同步**：签到系统每天刷新凭据，网关得跟上，否则过期的 token 会一直 401；
 - **探针刷新**：实测免费判定有 TTL，过期了就退回目录价（而目录价是错的），
   所以要定期重测；
+- **自动签到 + 凭据续期**：签到系统已完全迁移进网关（daily_report.py 读网关
+  自己的 credentials 目录），账号新增/更新只走本页面扫码，不再从外部签到目录同步；
 - **清理**：冷却表和探针表会越积越多，得定期修剪。
 
+账号来源唯一：网关 credentials/ + 页面扫码导入。旧签到目录单向同步已移除
+（R2.41：它会把扫码后刷新的 token 用旧目录里的老 token 覆盖回去，导致「假更新」）。
+
+R2.61：任务清单不再写死成常量，而是由 `tasks.py` 的注册表驱动——
+用户在「安全 → 定时任务」里改的开关/间隔/时刻，下一轮循环就生效，
+不用改代码重部署。本模块只负责「什么时候跑哪个函数」。
+
 节流原则：
-- 同步是幂等的（内容哈希没变就不动文件），跑勤一点没关系；
 - 探针**要花钱**，所以受「每小时预算」限制，且只在到期时才重测；
 - 全部在后台线程里做，不阻塞请求。
 """
@@ -19,21 +26,22 @@ import threading
 import time
 from typing import Any
 
+from . import tasks as TASKS
 from .config import settings
 
+# 这些常量保留给测试与外部引用（status() 也会读），真实跑批以 tasks.py 为准。
 PROBE_INTERVAL = 1800.0   # 30 分钟刷新一轮探针（R2.36 起只探新模型冷启动）
-# R2.36：健康探测用官方免费模型（hy4flash-free），零积分成本。
-# 它是「上游链路通不通」的主动信号，和失败重试/冷却互补；因为免费可以勤一点。
 HEALTH_INTERVAL = 1800.0  # 30 分钟用免费模型探一次链路健康
 CLEAN_INTERVAL = 3600.0   # 1 小时清理一次
 FREEPOOL_INTERVAL = 1800.0  # 30 分钟检测一次两平台官方免费模型（R1.5）
+FREEWATCH_INTERVAL = 60.0   # R2.61：1 分钟检测一次免费池是否恢复
+RENEW_INTERVAL = 21600.0   # 6 小时检查一次凭据续期
 
 # P46：签到任务。对齐签到系统原来的时间（12:45），但改成「窗口内跑一次」而不是
 # cron 定点 —— 后台线程是 30 秒轮询，刚好到点时可能在 sleep，所以给一个窗口。
 SIGNIN_HOUR = 12
 SIGNIN_MINUTE = 45
 SIGNIN_WINDOW_MIN = 90     # 12:45–14:15 之间任意时刻跑一次
-RENEW_INTERVAL = 21600.0   # 6 小时检查一次凭据续期
 # R2.21：额度政策监控改为**每天一次**（用户 2026-11-23 拍板）。政策是天级慢变化，
 # 且可用积分会被请求消耗、签到增量日报已有——每小时查是噪音。窗口内每 60s 检查，
 # 由 quota_watch.run() 内部的当天 state 去重保证只跑一轮。
@@ -140,6 +148,86 @@ def _refresh_free_pool() -> dict[str, Any]:
         return {"ok": False, "error": str(exc)[:200]}
 
 
+def _admin_link(tab: str) -> str:
+    """后台深链（后台线程里没有 request，用固定域名；拿不到就返回空）。"""
+    try:
+        from .tunnel import fixed_https_base
+
+        base = (fixed_https_base() or "").rstrip("/")
+    except Exception:
+        base = ""
+    if not base:
+        return ""
+    link = f"{base}/admin?tab={tab}"
+    try:
+        from .config import settings as _s
+
+        token = (_s.admin_token or "").strip()
+        if token:
+            import urllib.parse
+
+            link += "&token=" + urllib.parse.quote(token, safe="")
+    except Exception:
+        pass
+    return link
+
+
+def _check_free_pool_available() -> dict[str, Any]:
+    """R2.61：免费池从「耗尽」变为「可用」时发一封提醒。
+
+    用户场景：几个账号的免费额度都用完了，得熬到次日重置。以前只能自己隔一会儿
+    去后台刷一下免费池条，看到 2/2 才知道恢复了。现在每分钟看一眼，一旦恢复就发信。
+
+    口径（与免费池健康度条完全一致）：`forecast` 的 `free_pairs` ——
+    真免费模型 × 当前可用账号的组合数。>0 即可用。
+
+    去重：只在**状态翻转**时发一次（上次记的是「不可用」）。同一天内反复
+    恢复/耗尽不会重复轰炸；中间任何异常都不更新状态，下一分钟会重试。
+    """
+    from .store import store
+
+    prev = None
+    try:
+        prev = store.get_admin_state("freewatch_last")
+    except Exception:
+        prev = None
+    try:
+        from . import forecast
+
+        health = forecast._pool_health()
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(exc).__name__, str(exc)[:120])}
+
+    free = int(health.get("free_pairs") or 0)
+    cap = int(health.get("free_capacity") or 0)
+    exceeds = free > 0
+
+    # 首次运行（没有基线）：只记状态不发信 —— 否则部署完立刻来一封莫名其妙的邮件。
+    if not isinstance(prev, dict):
+        store.set_admin_state("freewatch_last", {"free": free, "cap": cap,
+                                                "at": time.time()})
+        return {"ok": True, "free": free, "cap": cap, "notified": False}
+
+    was = int(prev.get("free") or 0)
+    notified = False
+    if was <= 0 and exceeds:
+        try:
+            from . import notify
+
+            notified = bool(notify.notify_free_pool_available(
+                health, link=_admin_link("security")))
+        except Exception:
+            notified = False
+        store.log_schedule(
+            "freewatch",
+            "免费池恢复可用：%d/%d 组" % (free, cap),
+            "info" if notified else "warn",
+        )
+    store.set_admin_state("freewatch_last", {"free": free, "cap": cap,
+                                             "at": time.time()})
+    return {"ok": True, "free": free, "cap": cap, "notified": notified}
+
+
 def _cleanup() -> None:
     from .store import store
 
@@ -151,15 +239,44 @@ def _cleanup() -> None:
         pass
 
 
-def _maybe_signin() -> None:
-    """每天一次：签到 + 积分核对 + 邮件日报。快照里的 `_done` 保证重启不重发。"""
+def _daily_due(task_id: str, st: dict) -> bool:
+    """R2.61：每日任务是否该跑了（支持改时刻 + 隔 N 天）。
+
+    `every_days` 用「上次运行日期」和今天的天数差判断，而不是靠内存计数——
+    服务重启后不会漏跑也不会一天跑两次。
+
+    窗口逻辑沿用历史做法：到点后 `QUOTA_WINDOW_MIN` 分钟内都允许补跑，
+    避免服务恰好在整点前启动、那一刻判断落在窗口外就整天不跑。
+    """
+    item = st.get(task_id) or {}
+    try:
+        hh, mm = str(item.get("at") or "00:00").split(":")
+        start_m = int(hh) * 60 + int(mm)
+    except Exception:
+        start_m = 0
+    n = datetime.datetime.now()
+    now_m = n.hour * 60 + n.minute
+    if not (0 <= now_m - start_m <= max(QUOTA_WINDOW_MIN, SIGNIN_WINDOW_MIN)):
+        return False
+    every = max(1, int(item.get("every_days") or 1))
+    last_run = float(item.get("last_run") or 0)
+    if last_run <= 0:
+        return True
+    last_day = datetime.date.fromtimestamp(last_run)
+    return (n.date() - last_day).days >= every
+
+
+def _maybe_signin(st: dict | None = None) -> None:
+    """每天一次：签到 + 积分核对 + 邮件日报。快照里的 `_done` 保证重启不重发。
+
+    R2.61：时刻与「隔几天」由安全页配置（tasks.py），不再是死常量。
+    """
     from . import daily_report
 
-    n = datetime.datetime.now()
-    start_m = SIGNIN_HOUR * 60 + SIGNIN_MINUTE
-    now_m = n.hour * 60 + n.minute
-    if not (0 <= now_m - start_m <= SIGNIN_WINDOW_MIN):
+    st = st or TASKS.task_state()
+    if not _daily_due("signin", st):
         return
+    n = datetime.datetime.now()
     today = n.date().isoformat()
     state = daily_report._load_state()
     if (state.get(today) or {}).get("_done"):
@@ -177,6 +294,8 @@ def _maybe_signin() -> None:
                 "已发送" if result["mail_sent"] else "未发送"),
             level,
         )
+        TASKS.mark_run("signin", "%d 成功 / %d 失败" % (
+            result["ok_count"], result["fail_count"]))
     except Exception as exc:  # noqa: BLE001
         # P49：原来这里 `except Exception: pass` —— 签到整体崩掉时日志里
         # 一条痕迹都没有，用户只会觉得「今天怎么没收到邮件」，无从排查。
@@ -187,21 +306,20 @@ def _maybe_signin() -> None:
                 "每日签到执行异常：%s: %s" % (type(exc).__name__, str(exc)[:180]),
                 "error",
             )
+            TASKS.mark_run("signin", "异常：" + str(exc)[:80])
         except Exception:
             pass
 
 
-def _maybe_watch_quota() -> None:
-    """R2.21：每天一次，只读采集额度政策 + 发一封汇总（政策变化写信里）。
+def _maybe_watch_quota(st: dict | None = None) -> None:
+    """R2.21/R2.61：每天一次，只读采集额度政策 + 发一封汇总。
 
-    与签到同款「窗口内每 60s 检查 + 内部 state 去重」，避免服务在窗口外启动漏跑。
+    与签到同款「窗口内检查 + 内部 state 去重」；时刻与隔天天数可在安全页改。
     """
     from . import quota_watch
 
-    n = datetime.datetime.now()
-    start_m = QUOTA_HOUR * 60 + QUOTA_MINUTE
-    now_m = n.hour * 60 + n.minute
-    if not (0 <= now_m - start_m <= QUOTA_WINDOW_MIN):
+    st = st or TASKS.task_state()
+    if not _daily_due("quota", st):
         return
     try:
         result = quota_watch.run()
@@ -214,6 +332,7 @@ def _maybe_watch_quota() -> None:
         from .store import store
         store.log_schedule("quota", "额度政策：" + "，".join(parts),
                            "info" if result.get("summary_sent") else "warn")
+        TASKS.mark_run("quota", "，".join(parts))
     except Exception as exc:  # noqa: BLE001
         _log_error("额度监控失败：%s: %s" % (type(exc).__name__, exc))
 
@@ -235,6 +354,8 @@ def _notify_renew_failures() -> None:
     if not (settings.smtp_host and settings.smtp_user and settings.smtp_password
             and (settings.admin_email or os.environ.get("GATEWAY_NOTIFY_EMAIL"))):
         return  # 没配邮件通道——部署本来就不打算发，不当失败
+    if not TASKS.mail_enabled("renew_fail"):
+        return  # R2.61：该类邮件已在后台关闭
     now = time.time()
     alerts = [
         s for s in store.renew_states()
@@ -308,37 +429,57 @@ def _renew_credentials() -> None:
 
 
 def _loop() -> None:
-    last_probe = 0.0
-    last_health = 0.0
-    last_clean = 0.0
-    last_renew = 0.0
-    last_signin_check = 0.0
-    last_freepool = 0.0
+    """R2.61：按 tasks.py 的注册表驱动，每轮重新读状态。
+
+    以前是 6 个 `last_xxx` 变量 + 常量间隔；现在统一成 `last_run: {id: ts}`，
+    间隔/开关来自用户配置。**每一轮都重读**，所以在页面上把 30 分钟改成 5 分钟，
+    下一轮（≤30 秒）就按新值判断，不用重启服务。
+
+    睡眠固定 30 秒：最小间隔（免费池恢复提醒 30~60 秒）也能被及时触发。
+    """
+    last_run: dict[str, float] = {}
+    last_daily_check = 0.0
+
     while True:
         try:
             now = time.time()
-            if now - last_probe >= PROBE_INTERVAL:
-                last_probe = now
+            try:
+                st = TASKS.task_state()
+            except Exception:
+                st = {}      # 读不到状态就什么都不跑，下一轮再试
+
+            def due(tid: str, default: float) -> bool:
+                item = st.get(tid) or {}
+                if not item.get("enabled", True):
+                    return False
+                iv = float(item.get("interval") or default)
+                iv = max(TASKS.MIN_INTERVAL, iv)
+                if now - last_run.get(tid, 0.0) < iv:
+                    return False
+                last_run[tid] = now
+                return True
+
+            if due("probe", PROBE_INTERVAL):
                 _refresh_probes()
-            if now - last_health >= HEALTH_INTERVAL:
-                last_health = now
+            if due("health", HEALTH_INTERVAL):
                 _run_health_probe()
-            if now - last_clean >= CLEAN_INTERVAL:
-                last_clean = now
-                _cleanup()
-            if now - last_freepool >= FREEPOOL_INTERVAL:
-                last_freepool = now
+            if due("freepool", FREEPOOL_INTERVAL):
                 _refresh_free_pool()
-            if now - last_renew >= RENEW_INTERVAL:
-                last_renew = now
+            if due("freewatch", FREEWATCH_INTERVAL):
+                _check_free_pool_available()
+                TASKS.mark_run("freewatch", "已检查")
+            if due("renew", RENEW_INTERVAL):
                 _renew_credentials()
+            if due("cleanup", CLEAN_INTERVAL):
+                _cleanup()
+
             # ⚠️ 不能「一天只判断一次」：服务若在窗口之前启动，那一次判断
             # 落在窗口外就直接 return，之后当天再也不会重试 → 漏跑。
-            # 签到和额度政策都用「窗口内每 60 秒检查 + 内部 state/_done 去重」。
-            if now - last_signin_check >= 60.0:
-                last_signin_check = now
-                _maybe_signin()
-                _maybe_watch_quota()
+            # 每日任务一律「窗口内每 60 秒检查 + 内部 state 去重」。
+            if now - last_daily_check >= 60.0:
+                last_daily_check = now
+                _maybe_signin(st)
+                _maybe_watch_quota(st)
         except Exception:
             pass
         time.sleep(30.0)
@@ -371,13 +512,24 @@ def start() -> None:
 
 
 def status() -> dict[str, Any]:
+    # R2.61：间隔/时刻以**用户配置**为准（读不到才用常量），否则页面上改了
+    # 5 分钟，这里还报 30 分钟，两处对不上。
+    try:
+        st = TASKS.task_state()
+    except Exception:
+        st = {}
     return {
         "running": bool(_thread is not None and _thread.is_alive()),
         "enabled": enabled(),
-        "probe_interval": PROBE_INTERVAL,
-        "freepool_interval": FREEPOOL_INTERVAL,
-        "renew_interval": RENEW_INTERVAL,
-        "quota_at": "%02d:%02d" % (QUOTA_HOUR, QUOTA_MINUTE),
-        "signin_at": "%02d:%02d" % (SIGNIN_HOUR, SIGNIN_MINUTE),
+        "probe_interval": (st.get("probe") or {}).get("interval", PROBE_INTERVAL),
+        "freepool_interval": (st.get("freepool") or {}).get("interval",
+                                                           FREEPOOL_INTERVAL),
+        "freewatch_interval": (st.get("freewatch") or {}).get("interval",
+                                                              FREEWATCH_INTERVAL),
+        "renew_interval": (st.get("renew") or {}).get("interval", RENEW_INTERVAL),
+        "quota_at": (st.get("quota") or {}).get("at",
+                                                "%02d:%02d" % (QUOTA_HOUR, QUOTA_MINUTE)),
+        "signin_at": (st.get("signin") or {}).get("at",
+                                                  "%02d:%02d" % (SIGNIN_HOUR, SIGNIN_MINUTE)),
         "last_error": _last_error,
     }

@@ -73,7 +73,22 @@ def _set_json(key: str, value: Any) -> None:
         pass
 
 
-def _send(subject: str, text: str, html: str | None = None) -> bool:
+def _send(subject: str, text: str, html: str | None = None,
+          mail_id: str = "") -> bool:
+    """发一封通知邮件。`mail_id` 非空时受「安全 → 邮件」的开关控制。
+
+    R2.61：所有通知类邮件有了统一的总开关。**读不到开关状态时照发**
+    （tasks.mail_enabled 内部已兜底），宁可多一条，不可漏一条。
+    """
+    if mail_id:
+        try:
+            from . import tasks as _T
+
+            if not _T.mail_enabled(mail_id):
+                _log("notify.skip", f"{subject}：该类邮件已在后台关闭")
+                return False
+        except Exception:
+            pass
     if not _enabled():
         _log("notify.skip", f"{subject}：未配置收件人或 SMTP")
         return False
@@ -99,7 +114,10 @@ def free_pool_exhausted() -> tuple[bool, str]:
 
     R2.52（用户拍板）：只有 free_pairs==0（所有官方免费模型的账号都冷却/额度
     用完）才算「免费池耗尽」，才发扣费提醒。单次免费模型超时回落付费、免费池
-    仍有账号时绝不发。取数失败返回 (False, "")：宁可不发，绝不误报。
+    仍有账号时**绝不发**——21:10 那次就是 hy4flash-free 单次 TimeoutError
+    临时冷却后换付费，免费池还有 2 个账号，根本不该打扰用户。
+
+    取数失败时返回 (False, "")：宁可不发，绝不误报「免费池耗尽」。
     """
     try:
         from .forecast import _pool_health
@@ -111,8 +129,62 @@ def free_pool_exhausted() -> tuple[bool, str]:
     return (pairs == 0), status
 
 
-def note_paid_start(*, model: str, account: str, cost: float | None,
-                    balance: float | None, daily_total: float | None = None,
+# ---------------- R2.61：免费池恢复可用 ----------------
+
+def notify_free_pool_available(health: dict, *, cta: str = "", link: str = "") -> bool:
+    """免费池从「耗尽」变为「可用」时发一封（R2.61）。
+
+    用户场景：几个账号的免费额度都熬到次日照样用完，只能靠付费硬撑；
+    希望一恢复就收到通知，然后切回免费。以前只能自己反复刷后台看。
+
+    `health` 就是 `forecast._pool_health()` 的返回，口径与页面上的免费池条
+    完全一致（真免费模型 × 当前可用账号）。发信开关在「安全 → 邮件」里。
+    """
+    from . import tasks as TASKS
+
+    if not TASKS.mail_enabled("free_available"):
+        return False
+    free = int(health.get("free_pairs") or 0)
+    cap = int(health.get("free_capacity") or 0)
+    models = "、".join(health.get("free_models") or []) or "—"
+    accounts = health.get("free_accounts") or {}
+    from .display import display_label
+
+    rows = []
+    for label, mids in accounts.items():
+        rows.append(("WorkBuddy", display_label(label), "可用", "#0F6E56", "#E1F5EE",
+                     " · ".join(mids)))
+    text = (
+        f"免费池已恢复可用：{free}/{cap} 组。\n\n"
+        f"免费模型：{models}\n"
+        f"可用账号：{'、'.join(display_label(a) for a in accounts) or '—'}\n"
+        + (f"\n管理后台：{link}\n" if link else "")
+    )
+    # R2.61：主题与正文取自可编辑模板（后台「安全 → 邮件」可改），
+    # 卡片外壳仍是统一的 card_html。
+    from . import mailtpl
+
+    subj, body = mailtpl.compose("free_available", {
+        "free": f"{free}/{cap}", "cap": cap, "models": models,
+    })
+    html = mailer.card_html(
+        title="免费池已恢复",
+        subtitle=f"{free}/{cap} 组可用 · 模型 {models}",
+        badge="可切回免费",
+        badge_fg="#0F6E56", badge_bg="#E1F5EE",
+        rows=rows or [("WorkBuddy", "—", "可用", "#0F6E56", "#E1F5EE", models)],
+        cta=cta or ("打开管理后台" if link else ""),
+        link=link or "",
+        intro=body,
+        footnote="本邮件由模型网关自动发出 · 免费池转为不可用后会重新提醒一次",
+        section_title="可用账号",
+        rows_style="table",
+        grad="#0F6E56,#157F63",
+    )
+    return _send(subj, text, html)
+
+
+def note_paid_start(*, model: str, account: str, cost: float | None,                    balance: float | None, daily_total: float | None = None,
                     price_factor: float | None = None,
                     choose_reason: str | None = None,
                     free_alternatives: list[str] | None = None,
@@ -150,8 +222,8 @@ def note_paid_start(*, model: str, account: str, cost: float | None,
     factor_text = (
         f"x{float(price_factor):g}" if price_factor is not None else "目录未标价"
     )
-    # 账号显示名在源头（scheduler 生成 reason 时）已过 display_label，
-    # 这里直接用，不做字符串层面二次洗——那是补丁，不是根治。
+    # 账号显示名在源头（scheduler 生成 reason 时）就已经过 display_label，
+    # 这里直接用，不再做字符串层面的二次洗——那是补丁，不是根治。
     reason_text = (choose_reason or "按本次预计扣费择优").strip()
     free_text = (
         "；".join(free_alternatives)
@@ -207,7 +279,7 @@ def note_paid_start(*, model: str, account: str, cost: float | None,
         badge_fg="#B45309",
         badge_bg="#FEF3C7",
     )
-    ok = _send(subject, text, html=html)
+    ok = _send(subject, text, html=html, mail_id="paid_start")
     if ok:
         store.set_setting(key, today)
     return ok
@@ -280,7 +352,7 @@ def note_free_exhausted(*, account: str, model: str, platform: str | None = None
         badge_fg="#854F0B",
         badge_bg="#FEF3C7",
     )
-    ok = _send(subject, text, html=html)
+    ok = _send(subject, text, html=html, mail_id="free_exhausted_429")
     if ok:
         seen[account] = today
         _set_json(_FREE_EXHAUSTED_KEY, seen)
@@ -379,7 +451,7 @@ def check_low_balance(*, account: str, platform: str, balance: float | None) -> 
         badge_fg="#B91C1C",
         badge_bg="#FEE2E2",
     )
-    ok = _send(subject, text, html=html)
+    ok = _send(subject, text, html=html, mail_id="low_balance")
     if ok:
         alerted[account] = True
         _set_json(alert_key, alerted)
@@ -394,6 +466,198 @@ def check_low_balance(*, account: str, platform: str, balance: float | None) -> 
 _CREDIT_ALERT_KEY = _PREFIX + "credit_alert_sent"
 
 
+# R2.59：积分现状报表 + 每日上限，与「每 N 积分提醒」共用同一套版式。
+_PLAT_DISPLAY = {"workbuddy": "WorkBuddy", "qoder": "Qoder"}
+_DAILY_CAP_KEY = _PREFIX + "daily_cap_sent"
+
+
+def credit_overview() -> dict[str, float]:
+    """当天各平台累计真实扣费（取不到返回空 dict，绝不估算）。"""
+    try:
+        return dict(store.credit_today_by_platform())
+    except Exception:
+        return {}
+
+
+def _fmt_credit(value: float) -> str:
+    """积分显示：整数就不带小数点尾数（200 而不是 200.00）。"""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return "0"
+    return f"{v:.0f}" if abs(v - round(v)) < 0.005 else f"{v:.2f}"
+
+
+def _credit_rows(by_platform: dict[str, float], limit: float | None = None) -> list:
+    """平台 + 当日消耗 + 上限 的明细行（附卡片样式用的徽章色）。"""
+    rows = []
+    for plat, total in sorted(by_platform.items(),
+                              key=lambda kv: (kv[0] != "workbuddy", kv[0])):
+        disp = _PLAT_DISPLAY.get(str(plat).lower(), str(plat))
+        badge = (f"{float(total) / limit * 100:.0f}%" if limit
+                 else f"{_fmt_credit(total)} 积分")
+        far = limit is not None and float(total) < limit * 0.8
+        metrics = f"当日已用 {_fmt_credit(total)} 积分"
+        if limit:
+            metrics += f" · 上限 {_fmt_credit(limit)}"
+        rows.append((disp, disp, badge,
+                     "#0F6E56" if far else "#B45309",
+                     "#E1F5EE" if far else "#FEF3C7",
+                     metrics))
+    return rows
+
+
+def credit_report_parts(*, cta: str = "", link: str = "") -> tuple[str, str, str]:
+    """「当前积分消耗情况」邮件的 (主题, 纯文本, HTML)。
+
+    发信与后台预览共用这一份，保证预览看到的就是真发出去的样子。
+    取不到数据时用 0 展示（预览不撒谎：真的没有就是 0）。
+    """
+    by_platform = credit_overview()
+    cfg = _daily_cap_cfg()
+    limit = float(cfg.get("limit") or 200) if cfg.get("enabled") else None
+    today = date.today().isoformat()
+    rows = _credit_rows(by_platform, limit) or [
+        ("WorkBuddy", "WorkBuddy", "0 积分", "#0F6E56", "#E1F5EE", "当日已用 0 积分"),
+        ("Qoder", "Qoder", "0 积分", "#0F6E56", "#E1F5EE", "当日已用 0 积分"),
+    ]
+    subject = f"[网关] {today} 积分消耗 {_fmt_credit(sum(by_platform.values()))}"
+    text = today + " 积分消耗\n\n" + "".join(
+        f"{_PLAT_DISPLAY.get(k.lower(), k)}：{_fmt_credit(v)} 积分\n"
+        for k, v in by_platform.items())
+    if limit:
+        text += f"\n每日上限：{_fmt_credit(limit)} 积分\n"
+    html = mailer.card_html(
+        title="积分消耗",
+        subtitle=f"{today} · 每日上限 {_fmt_credit(limit) + ' 积分' if limit else '未开启'}",
+        badge="实时",
+        rows=rows,
+        rows_style="table",
+        cta=cta or "打开管理后台",
+        link=link,
+        footnote="",
+        section_title="今日消耗",
+        grad="#14543F,#1F6E52",
+        button_color="#1F4E3D",
+        badge_fg="#0F6E56",
+        badge_bg="#E1F5EE",
+    )
+    return subject, text, html
+
+
+def send_credit_report(*, cta: str = "", link: str = "") -> bool:
+    """发一封「当前积分消耗情况」邮件（安全页「立即发送」按钮用）。"""
+    subject, text, html = credit_report_parts(cta=cta, link=link)
+    # 手动触发的报表不受「停发」开关约束——用户点按钮就是要发。
+    return _send(subject, text, html)
+
+
+def credit_report_preview_html(*, link: str = "#") -> str:
+    """后台预览用的整页 HTML（只包一层浅色底，邮件本体样式不变）。"""
+    _, _, body = credit_report_parts(cta="打开管理后台", link=link)
+    return ("<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            "<title>积分消耗邮件预览</title></head>"
+            "<body style=\"margin:0;padding:24px 12px;background:#f2f2f7;\">"
+            + body + "</body></html>")
+
+
+# ---------------- R2.59：每日积分消耗上限 ----------------
+# 达到上限后拒绝所有请求（含免费模型），并发一封邮件带后台直达链接。
+# 判定口径与报表一致：当天各平台真实扣费，WB / Qoder 各自累计、不混加。
+def _daily_cap_cfg() -> dict:
+    try:
+        from .app import router
+        cfg = router.load_config().get("daily_credit_cap") or {}
+        return cfg if isinstance(cfg, dict) else {}
+    except Exception:
+        return {}
+
+
+def daily_cap_state() -> dict | None:
+    """超出每日上限时返回 {platform, used, limit}，未超返回 None。
+
+    取数失败一律返回 None：宁可不拦，也不能因为读库出错把整个网关拒了。
+    """
+    cfg = _daily_cap_cfg()
+    if not cfg.get("enabled"):
+        return None
+    try:
+        limit = float(cfg.get("limit", 200) or 200)
+    except (TypeError, ValueError):
+        return None
+    if limit <= 0:
+        return None
+    worst = None
+    try:
+        by_platform = credit_overview()
+    except Exception:
+        return None          # 读库失败绝不拦请求
+    for plat, total in by_platform.items():
+        if float(total or 0) >= limit and (worst is None or float(total) > worst["used"]):
+            worst = {"platform": str(plat), "used": float(total), "limit": limit}
+    return worst
+
+
+def cap_reach_message(state: dict) -> str:
+    """给客户端的拒绝文案（用户明确要求带上调整路径）。"""
+    disp = _PLAT_DISPLAY.get(str(state["platform"]).lower(), str(state["platform"]))
+    return (
+        f"已达到每日使用的积分上限（{disp} {_fmt_credit(state['limit'])} 积分）。"
+        "如需继续使用，请到管理后台「路由 · 策略 · 每日积分消耗上限」调整上限。"
+    )
+
+
+def notify_daily_cap_reached(state: dict, *, cta: str = "", link: str = "") -> bool:
+    """上限触发时发一封邮件（当天每个平台只发一次，调高上限后可再触发）。"""
+    today = date.today().isoformat()
+    plat = str(state["platform"])
+    seen = _get_json(_DAILY_CAP_KEY, {})
+    if not isinstance(seen, dict):
+        seen = {}
+    entry = seen.get(plat) or {}
+    if isinstance(entry, dict) and entry.get("day") == today \
+            and float(entry.get("limit") or 0) == float(state["limit"]):
+        return False
+    used, limit = float(state["used"]), float(state["limit"])
+    by_platform = credit_overview() or {plat: used}
+    rows = _credit_rows(by_platform, limit)
+    # R2.61：主题/正文走可编辑模板（安全 → 邮件 → 每日积分上限）
+    from . import mailtpl
+
+    subj, body = mailtpl.compose("daily_cap", {
+        "date": today, "limit": _fmt_credit(limit), "used": _fmt_credit(used),
+    })
+    text = (
+        f"{today} 的累计消耗已达每日上限 {_fmt_credit(limit)} 积分，"
+        "网关开始拒绝新请求。\n\n"
+        + "".join(f"{_PLAT_DISPLAY.get(k.lower(), k)}：{_fmt_credit(v)} 积分\n"
+                  for k, v in by_platform.items())
+        + f"\n后台调整上限：{link}\n"
+    )
+    html = mailer.card_html(
+        title="已达每日积分上限",
+        subtitle=f"{today} · 上限 {_fmt_credit(limit)} 积分",
+        badge="已停止受理",
+        rows=rows,
+        rows_style="table",
+        cta=cta or "调整上限",
+        link=link,
+        intro=body,
+        footnote="",
+        section_title="今日消耗",
+        grad="#7A1F2B,#9F2839",
+        button_color="#9F2839",
+        badge_fg="#A32D2D",
+        badge_bg="#FEE2E2",
+    )
+    if not _send(subj, text, html):
+        return False
+    seen[plat] = {"day": today, "limit": limit}
+    _set_json(_DAILY_CAP_KEY, seen)
+    return True
+
+
 def _credit_alert_cfg() -> dict:
     """读阈值配置（routes.json 的 credit_alert），失败回默认。"""
     try:
@@ -405,7 +669,11 @@ def _credit_alert_cfg() -> dict:
 
 
 def check_credit_threshold() -> bool:
-    """每次请求结算后调用：按平台看当日累计扣费是否跨过配置的整数倍档位。"""
+    """每次请求结算后调用：按平台看当日累计扣费是否跨过配置的整数倍档位。
+
+    返回本次是否真的发了邮件。配置 enabled=False 或 step<=0 时直接跳过。
+    平台独立：WB 累计到 200 与 Qoder 累计到 200 互不影响、各发各的。
+    """
     cfg = _credit_alert_cfg()
     if not cfg.get("enabled", True):
         return False
@@ -429,6 +697,7 @@ def check_credit_threshold() -> bool:
     sent = False
     for platform, total in by_platform.items():
         total = float(total or 0)
+        # 跨过了几个完整档位（向下取整），不足一档不提醒
         reached = int(total // step)
         if reached < 1:
             continue
@@ -436,37 +705,37 @@ def check_credit_threshold() -> bool:
         state = seen.get(plat_key) or {}
         if not isinstance(state, dict):
             state = {}
+        # 同一天 + 同一档位只发一次；跨天 state["day"] 变了就重置
         if state.get("day") == today and int(state.get("tier", 0)) >= reached:
             continue
+        # 只发当前跨到的最高档（跳档不补发）
         tier_credit = reached * step
-        plat_disp = {"workbuddy": "WorkBuddy", "qoder": "Qoder"}.get(
-            plat_key.lower(), plat_key)
-        subject = f"[网关] {plat_disp} 累计消耗 {tier_credit:g} 积分"
-        intro = (f"{plat_disp} 今天的累计消耗已达到 {tier_credit:g} 积分"
-                 f"（每 {step:g} 积分提醒一次）。")
-        rows = [
-            ("平台", plat_disp),
-            ("当日累计", f"{total:.2f}"),
-            ("本次提醒档位", f"{tier_credit:g}"),
-            ("提醒间隔", f"每 {step:g} 积分"),
-        ]
-        text = (intro + "\n\n"
-                + f"平台：{plat_disp}\n"
-                + f"当日累计：{total:.2f}\n"
-                + f"本次提醒档位：{tier_credit:g}\n"
-                + f"提醒间隔：每 {step:g} 积分\n")
+        plat_disp = _PLAT_DISPLAY.get(plat_key.lower(), plat_key)
+        cap = _daily_cap_cfg()
+        cap_limit = float(cap.get("limit") or 200) if cap.get("enabled") else None
+        rows = _credit_rows({plat_key: total}, cap_limit)
+        subject = f"[网关] {plat_disp} 今日消耗 {_fmt_credit(total)} 积分"
+        text = (f"{today} {plat_disp} 已用 {_fmt_credit(total)} 积分"
+                f"（每 {_fmt_credit(step)} 积分提醒）。\n")
+        if cap_limit:
+            text += f"每日上限 {_fmt_credit(cap_limit)} 积分。\n"
         html = mailer.card_html(
-            title=f"{plat_disp} 积分消耗提醒",
-            subtitle=f"{today} · 累计达到 {tier_credit:g} 积分",
-            badge=f"{tier_credit:g} 积分",
-            rows=rows, cta="", link="", intro=intro,
-            footnote="两个平台的积分分开统计、分别提醒；当日累计，每天归零重新计。",
-            section_title="消耗概况",
-            grad="#7A3B12,#A8551B", button_color="#A8551B",
-            badge_fg="#B45309", badge_bg="#FEF3C7",
+            title="积分消耗提醒",
+            subtitle=f"{today} · {plat_disp}",
+            badge=f"跨过 {_fmt_credit(tier_credit)}",
+            rows=rows,
+            rows_style="table",
+            cta="", link="",
+            footnote="",
+            section_title="今日消耗",
+            grad="#7A3B12,#A8551B",
+            button_color="#A8551B",
+            badge_fg="#B45309",
+            badge_bg="#FEF3C7",
         )
-        if _send(subject, text, html=html):
-            seen[plat_key] = {"day": today, "tier": reached}
+        if _send(subject, text, html=html, mail_id="credit_alert"):
+            state = {"day": today, "tier": reached}
+            seen[plat_key] = state
             sent = True
     if sent:
         _set_json(_CREDIT_ALERT_KEY, seen)
@@ -476,5 +745,5 @@ def check_credit_threshold() -> bool:
 def reset_state() -> None:
     """仅用于测试/手动重置：清掉所有 R1 提醒状态。"""
     for suffix in ("low_paid_sent_on", _BAL_HISTORY_KEY.replace(_PREFIX, ""),
-                   "high_low_alerted", "credit_alert_sent"):
+                   "high_low_alerted", "credit_alert_sent", "daily_cap_sent"):
         store.set_setting(_PREFIX + suffix, "")

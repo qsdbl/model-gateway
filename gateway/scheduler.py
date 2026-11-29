@@ -277,6 +277,7 @@ def _is_free_pool_by_name(model_name: str | None) -> bool:
 
 
 # 「能力不符」类原因：跟账号状态无关，换个账号也一样被剔除。
+# R2.45：以前这类原因被账号级的 401 挤掉了 —— 用户请求带 tools（23.7k token），
 def _is_long_cooldown(reason: str, until_at: float, now: float | None = None) -> bool:
     """是否「长期额度耗尽」冷却（区别于临时超时/连接重置）。
 
@@ -289,14 +290,32 @@ def _is_long_cooldown(reason: str, until_at: float, now: float | None = None) ->
     now = time.time() if now is None else now
     if "6004" in (reason or ""):
         return True
+    # R2.60：后台「临时禁用」是用户主动的决定，不是暂态失败，一律按长期算。
+    if _is_temp_disabled(reason):
+        return True
     return (float(until_at) - now) > 6 * 3600
 
 
+# 12 个 Qoder 候选全因「不支持工具调用」被剔除，文案却只报「134/153/173 凭据 401」，
+# 让人以为重扫账号就能好，实际重扫完照样 503。
 _CAPABILITY_REASONS = (
     "不支持工具调用", "不支持图片输入", "上下文", "已在 hidden_models", "模型已被禁用",
 )
 
 _PLATFORM_NAMES = {"workbuddy": "WorkBuddy", "qoder": "Qoder", "mock": "本地模拟"}
+
+# R2.60：后台「临时禁用」模型时写进 cooldowns 的 reason 前缀。
+#   与失败冷却共用同一张表，靠前缀区分：_is_long_cooldown() 认得它 → 免费池
+#   容量分母也会把这模型算作「本就不该参与」，不会虚报成「池子变小了」。
+TEMP_DISABLE_PREFIX = "后台临时禁用"
+TEMP_DISABLE_HOURS_DEFAULT = 24
+# 临时禁用最长一年：再长就该走「永久禁用」（写 disabled_models），
+# 否则 cooldowns 表会被当成配置表，重启/清理逻辑会很别扭。
+TEMP_DISABLE_MAX_DAYS = 365
+
+
+def _is_temp_disabled(reason: str | None) -> bool:
+    return str(reason or "").startswith(TEMP_DISABLE_PREFIX)
 
 # 这类剔除是我们**故意**做的（auto/快速/均衡这些笼统别名本来就不进候选池），
 # 不是「没有候选」的原因，写进 503 只会让人以为出事了。
@@ -304,7 +323,7 @@ _SILENT_REASONS = ("已在 hidden_models",)
 
 
 def _plain_account(acc: str) -> str:
-    """label → 用户可读名；跨平台可能同名，带平台前缀区分。"""
+    """label → 用户可读名；跨平台同名（qoder:191… 与 WB 191…）要带平台前缀区分。"""
     from .display import display_label
 
     if ":" in acc:
@@ -314,7 +333,7 @@ def _plain_account(acc: str) -> str:
 
 
 def _summarize_rejected(rejected: list[dict[str, str]]) -> str:
-    """把剔除原因压成「能力不符 + 账号状态」两段人话。
+    """R2.45：把剔除原因压成「能力不符 + 账号状态」两段人话。
 
     旧的实现按账号取前 3 条，顺序跟着候选池走（WorkBuddy 排在前面），
     于是 4 个 WorkBuddy 401 就把真正决定这次请求失败的「Qoder 不支持工具调用」
@@ -411,7 +430,7 @@ def free_fallback_summary(rejected: list[dict[str, str]]) -> list[str]:
             continue
         seen.add(key)
         reason = (r.get("reason") or "不可用").strip()
-        # R2.50：账号走显示名（可能是别名），进邮件前先脱敏。
+        # R2.50：账号走显示名（可能是「主号」等别名），进邮件前先脱敏。
         out.append(f"{mid}@{_plain_account(r.get('account') or '?')}：{reason}")
     return out[:6]   # 邮件里别塞太长，最多 6 条
 
@@ -719,7 +738,7 @@ def build_plan(
             else "价格未知"
         )
         # R2.50：reason 会原样进扣费邮件「为何选它」，必须用显示名，
-        # 不能把内部 label 泄露给用户（此前只脱敏了「账号」字段）。
+        # 不能把「主号」这类内部 label 泄露给用户（此前只脱敏了「账号」字段）。
         reason += f" → {top.model_name}@{_plain_account(top.account_label)}（{cost_text}）"
     return Plan(candidates=ordered, rejected=rejected, reason=reason, notes=notes)
 

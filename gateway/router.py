@@ -154,6 +154,11 @@ class Router:
             "probe_ttl": 3600,
             "probe_budget_per_hour": 12,
             "probe_top_k": 6,
+            # --- R2.59 每日积分消耗上限 ---
+            # limit：当天累计真实扣费的封顶值（WB + Qoder 各自独立、不混加）。
+            # enabled=False 时完全不拦；达到上限后拒绝所有请求。
+            # 后台点「+200」只改 limit，不改 enabled——开启/关闭是独立开关。
+            "daily_credit_cap": {"enabled": False, "limit": 200},
         }
         if self.config_path.exists():
             try:

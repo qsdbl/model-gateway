@@ -16,6 +16,7 @@ import contextvars
 import json
 import re
 import time
+import urllib.parse
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 
@@ -117,6 +118,7 @@ def chunk_diag_label(chunk: str) -> str:
     """R2.48：把一帧压成短标签供断流诊断日志用（只观测，不改判据）。"""
     from .credit import chunk_diag_label as _impl
     return _impl(chunk)
+
 
 def chunk_content_len(chunk: str) -> int:
     """R2.51：这一帧真正的 delta.content 字符数（只观测，不参与判据）。"""
@@ -550,6 +552,25 @@ def _validate_chat_payload(body: Any) -> dict[str, Any]:
     return body
 
 
+def _admin_deep_link(request: Request, tab: str = "routes") -> tuple[str, str]:
+    """邮件里的后台直达链接（R2.59）。
+
+    带访问口令的 `?token=` 让用户点开即登录，`tab=routes` 直接落到策略区。
+    口令只出现在邮件里（收件人就是账号主人），不进日志、不写 DB。
+    """
+    try:
+        from .admin_auth import absolute_base
+
+        base = absolute_base(request)
+    except Exception:
+        base = str(request.base_url).rstrip("/")
+    link = f"{base}/admin?tab={tab}"
+    token = (settings.admin_token or "").strip()
+    if token:
+        link += "&token=" + urllib.parse.quote(token, safe="")
+    return link, ("调整上限" if tab == "routes" else "打开管理后台")
+
+
 @app.post("/v1/chat/completions/control")
 async def chat_completions_control(request: Request) -> dict[str, str]:
     """R2.17：WorkBuddy 客户端「停止生成」控制端点。
@@ -560,6 +581,28 @@ async def chat_completions_control(request: Request) -> dict[str, str]:
     这里只做确认应答，避免 404 被 UI 当成「模型出错」。
     """
     return {"status": "ok"}
+
+
+def _daily_cap_block(request: Request) -> str | None:
+    """R2.59：每日积分上限已满时返回拒绝文案，否则 None。
+
+    放在路由之前：超限是「今天到此为止」的全局闸门，连免费模型一起拒——
+    用户要的就是「不再产生任何调用」。上限只认真实扣费（不估算）。
+    """
+    from . import notify
+
+    try:
+        state = notify.daily_cap_state()
+    except Exception:
+        return None          # 取数异常绝不拦请求
+    if not state:
+        return None
+    try:
+        link, cta = _admin_deep_link(request, "routes")
+        notify.notify_daily_cap_reached(state, cta=cta, link=link)
+    except Exception:
+        pass                 # 发信失败不影响拒绝本身
+    return notify.cap_reach_message(state)
 
 
 @app.post("/v1/chat/completions")
@@ -573,6 +616,10 @@ async def chat_completions(request: Request) -> Any:
     stream = bool(payload.get("stream", False))
     # R1：本次模式写入 contextvar，调度与响应回写都读它（每请求独立 task，天然隔离）。
     use_mode(settings.mode_of(payload["model"]) or "low")
+
+    blocked = _daily_cap_block(request)
+    if blocked:
+        raise HTTPException(status_code=429, detail=blocked)
 
     req_id = store.record_request(
         public_model=payload["model"], stream=stream, payload=payload
@@ -630,7 +677,9 @@ async def chat_completions(request: Request) -> Any:
     # R2.22：路由一确定就把实际模型/账号回填到 pending 记录，
     # 让「进行中」的明细行也显示真实模型名而不是 unknown（不必等 finalize）。
     store.attach_route(req_id, **route_fields)
-    # R2.54：「开始消耗积分」提醒移到结算后（见 finalize）——改「真扣费就发」。
+    # R2.54：「开始消耗积分」提醒移到结算后（见 finalize）——改「真扣费就发」：
+    # 用 actual_credit>0 判据，不再要求 free_pairs==0。超长请求即使免费池有账号，
+    # 只要真花了积分就提醒；预计扣费>0 但实际免扣则不再误报。
     # P19/P35：多账号 —— 把路由选中的账号带进上游调用（流式在生成器内部再设一次，
     # 因为异步生成器可能在另一个上下文里被迭代）。
     account_label = chosen.account_label
@@ -708,6 +757,7 @@ async def chat_completions(request: Request) -> Any:
         if status == "success" and _real_credit is not None and float(_real_credit) > 0:
             try:
                 from . import notify
+                # (a) 开始消耗积分：改「真扣费就发」，不再要求免费池全空（R2.52 gate 废除）。
                 if current_mode() == "low":
                     from .scheduler import free_fallback_summary
                     notify.note_paid_start(
@@ -720,6 +770,7 @@ async def chat_completions(request: Request) -> Any:
                         free_alternatives=free_fallback_summary(plan.rejected),
                         platform=route_fields["platform"],
                     )
+                # (b) 每累计 N 积分提醒（按平台独立、当日累计）。
                 notify.check_credit_threshold()
             except Exception:
                 pass
@@ -975,7 +1026,7 @@ from .responses import responses_endpoint  # noqa: E402
 
 app.add_api_route("/v1/responses", responses_endpoint, methods=["POST"])
 
-# P33/P34：后台维护线程（同步账号、刷新探针、清理状态）。真实上游才启动。
+# 后台维护线程（刷新探针、自动签到、凭据续期、清理状态）。真实上游才启动。
 try:
     from . import background as _background
 

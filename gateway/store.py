@@ -1416,13 +1416,23 @@ class Store:
         models: dict[str, dict[str, Any]] = {}
         for b in hours:
             for m in b["models"]:
+                mode = m.get("public_mode", "low")
                 cur = models.setdefault(m["name"], {
                     "name": m["name"], "requests": 0, "credit": 0.0, "tokens": 0,
-                    "public_mode": m.get("public_mode", "low"),
+                    "public_mode": mode,
+                    # R2.63 补充：同一模型可能既走过 low 又走过 high（如 hy4flash-free
+                    # 在路由 high 启用后也能被调度）。旧版 setdefault 只留第一个档位，
+                    # 模型分布就只显示 LOW，和小时明细里两档都有的现象对不上。
+                    # 记录出现过的所有档位 + 各档请求数，前端据此显示多个角标。
+                    "modes": [],
+                    "mode_requests": {"low": 0, "high": 0},
                 })
                 cur["requests"] += m["requests"]
                 cur["credit"] += m["credit"] or 0
                 cur["tokens"] += m.get("tokens", 0)
+                if mode not in cur["modes"]:
+                    cur["modes"].append(mode)
+                cur["mode_requests"][mode] = cur["mode_requests"].get(mode, 0) + m["requests"]
         order = sorted(models.values(), key=lambda m: m["requests"], reverse=True)
         return {
             "day": day,

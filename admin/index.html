@@ -153,6 +153,16 @@ h1{font-size:22px;line-height:28px;font-weight:700;letter-spacing:.35px}
 .scroll-list::-webkit-scrollbar{width:6px;height:6px}
 .scroll-list::-webkit-scrollbar-thumb{background:var(--separator);border-radius:3px}
 @media (max-width:480px){.scroll-list{max-height:min(58vh,460px)}}
+/* R2.63：手机端日志行的 low/high 角标压成单字母 L/H——原 LOW/HIGH 在
+   nowrap+ellipsis 的 .rtitle/.swtitle 里是 flex:none，会把模型名/账号名挤出可视区
+   造成遮挡。压成 16px 方块后省出约 30~40px，模型名/账号名得以保留。
+   font-size:0 隐藏原文本，::before 显示首字母；title 属性仍保留全称供长按。 */
+@media (max-width:480px){
+  .pill.tier-low,.pill.tier-high{width:16px;height:16px;flex:0 0 16px;padding:0;
+    font-size:0;line-height:16px;text-align:center;border-radius:4px;overflow:hidden}
+  .pill.tier-low::before{content:"L";font-size:11px;font-weight:700}
+  .pill.tier-high::before{content:"H";font-size:11px;font-weight:700}
+}
 /* 图表容器：固定高度 + 内部滚动，跟随主题（canvas 无法读 CSS 变量，颜色在 JS 里显式设） */
 .chart-box{background:var(--surface);border-radius:14px;box-shadow:var(--shadow);
   padding:12px;height:min(46vh,380px)}
@@ -2366,10 +2376,12 @@ function modelRows(d,mode,metric){
     const pct=Math.max(2,Math.round((v/total)*100));
     /* R2.63 补充：模型分布也用统一 tier-low/tier-high 角标（替换旧的 mtag 小标、
        且旧版只在 mode==all 显 low 标签，切到 high/low 筛选就不显示）。始终显示，
-       放 .nm 外面——.nm 有 overflow:hidden+ellipsis，塞里面会被模型名省略号截断。 */
-    const tier=m.public_mode==="high"
-      ?'<span class="pill tier-high" title="high · 高质量档">HIGH</span>'
-      :'<span class="pill tier-low" title="low · 低成本档">LOW</span>';
+       放 .nm 外面——.nm 有 overflow:hidden+ellipsis，塞里面会被模型名省略号截断。
+       同一模型可能既走过 low 又走过 high（hy4flash-free 在路由 high 启用后也能被调度），
+       后端给 modes=[low,high]，这里两个角标都显示——和小时明细「两档都有」对上。 */
+    const modes=(m.modes&&m.modes.length)?m.modes:[m.public_mode||"low"];
+    const tier=(modes.includes("low")?'<span class="pill tier-low" title="low · 低成本档">LOW</span>':'')
+      +(modes.includes("high")?'<span class="pill tier-high" title="high · 高质量档">HIGH</span>':'');
     /* 积分视图下没拿到上游扣费的模型（credit=0）不硬凑「0 分」误导，显示 —。
        模型分布的积分带「分」单位（区别于请求数/token），峰值标注则按用户要求只显数值。 */
     const txt=metric==="credit"?(v?creditText(v)+" 分":"—"):met.fmt(v);

@@ -488,22 +488,45 @@ def _fmt_credit(value: float) -> str:
     return f"{v:.0f}" if abs(v - round(v)) < 0.005 else f"{v:.2f}"
 
 
-def _credit_rows(by_platform: dict[str, float], limit: float | None = None) -> list:
-    """平台 + 当日消耗 + 上限 的明细行（附卡片样式用的徽章色）。"""
+def _credit_rows(by_platform: dict[str, float], limit: float | None = None,
+                 detail: dict | None = None) -> list:
+    """平台 + 当日消耗 + 上限 的明细行（附卡片样式用的徽章色）。
+
+    R2.64：detail 非空时，每个平台行后面追加「账号汇总 + 账号下模型明细」，
+    账号名在源头用 display_label 脱敏（不在发出前再洗一遍）。
+    """
     rows = []
     for plat, total in sorted(by_platform.items(),
                               key=lambda kv: (kv[0] != "workbuddy", kv[0])):
         disp = _PLAT_DISPLAY.get(str(plat).lower(), str(plat))
-        badge = (f"{float(total) / limit * 100:.0f}%" if limit
-                 else f"{_fmt_credit(total)} 积分")
-        far = limit is not None and float(total) < limit * 0.8
+        # R2.64：chip=平台名、name=「今日消耗」——之前两处都写平台名，
+        # 渲染成「WorkBuddyWorkBuddy」。徽标超上限时百分比会爆到 2207%，
+        # 改用绝对值「N 积分」更直观；未超上限才显示占比。
+        limit_pct = float(total) / limit if limit else None
+        badge = (f"{limit_pct * 100:.0f}%" if limit_pct is not None and limit_pct <= 1
+                 else _fmt_credit(total) + " 积分")
+        far = limit_pct is not None and limit_pct < 0.8
         metrics = f"当日已用 {_fmt_credit(total)} 积分"
         if limit:
             metrics += f" · 上限 {_fmt_credit(limit)}"
-        rows.append((disp, disp, badge,
+        rows.append((disp, "今日消耗", badge,
                      "#0F6E56" if far else "#B45309",
                      "#E1F5EE" if far else "#FEF3C7",
                      metrics))
+        # 账号汇总 + 账号下模型明细
+        if detail:
+            p = (detail.get(str(plat)) or {})
+            for acc in p.get("accounts", []):
+                name = display_label(acc.get("label", ""))
+                a_badge = _fmt_credit(acc.get("credit", 0)) + " 积分"
+                mods = "；".join(
+                    f"{m['name']} {_fmt_credit(m['credit'])}"
+                    for m in acc.get("models", [])[:6])
+                if len(acc.get("models", [])) > 6:
+                    mods += f"；另 {len(acc['models']) - 6} 个模型"
+                rows.append(("账号", name, a_badge,
+                             "#185FA5", "#E6F1FB",
+                             mods or "该账号今日无真实扣费明细"))
     return rows
 
 
@@ -583,7 +606,10 @@ def daily_cap_state() -> dict | None:
     if not cfg.get("enabled"):
         return None
     try:
-        limit = float(cfg.get("limit", 200) or 200)
+        # R2.63：用生效值（基础 + 当日临时加码），不是持久配置里的裸 limit——
+        # 否则点 +200 加码后拦截仍按老值算，用户以为按钮没反应。
+        from . import router as _router
+        limit = float(_router.daily_cap_effective(cfg).get("limit", 200))
     except (TypeError, ValueError):
         return None
     if limit <= 0:
@@ -713,12 +739,23 @@ def check_credit_threshold() -> bool:
         plat_disp = _PLAT_DISPLAY.get(plat_key.lower(), plat_key)
         cap = _daily_cap_cfg()
         cap_limit = float(cap.get("limit") or 200) if cap.get("enabled") else None
-        rows = _credit_rows({plat_key: total}, cap_limit)
+        # R2.64：账号汇总 + 账号下模型明细，让这封邮件能看清钱花在哪个账号/模型上。
+        try:
+            detail_all = store.credit_today_detail()
+        except Exception:
+            detail_all = {}
+        rows = _credit_rows({plat_key: total}, cap_limit, detail_all)
         subject = f"[网关] {plat_disp} 今日消耗 {_fmt_credit(total)} 积分"
         text = (f"{today} {plat_disp} 已用 {_fmt_credit(total)} 积分"
                 f"（每 {_fmt_credit(step)} 积分提醒）。\n")
         if cap_limit:
             text += f"每日上限 {_fmt_credit(cap_limit)} 积分。\n"
+        # 纯文本也带上账号/模型明细（邮件客户端纯文本视图一致）
+        for acc in (detail_all.get(plat_key, {}).get("accounts", [])):
+            text += (f"  · {display_label(acc.get('label', ''))} "
+                     f"{_fmt_credit(acc.get('credit', 0))} 积分："
+                     + "，".join(f"{m['name']} {_fmt_credit(m['credit'])}"
+                                for m in acc.get("models", [])[:6]) + "\n")
         html = mailer.card_html(
             title="积分消耗提醒",
             subtitle=f"{today} · {plat_disp}",

@@ -20,6 +20,7 @@ from fastapi.responses import HTMLResponse
 from .admin_auth import require_admin_token
 from .app import UPSTREAM, get_candidates, router  # noqa: F401
 from .config import settings
+from . import router as router_mod  # R2.63：模块本体，取 daily_cap_effective 等纯函数
 from .store import store
 
 admin = APIRouter(prefix="/admin/api")
@@ -685,7 +686,7 @@ def _accounts_rich() -> list[dict]:
     # R2.44 删掉了「没锁就标余额最多的那个为 active」的兜底：前端把这个字段当
     # 「已锁定到 X」用（锁定卡 + ✓ + 隐藏「锁定此账号」按钮），而它以前在没有
     # 任何锁的时候也会亮一个（余额最高的那个号）。用户点「恢复自动调度」后
-    # 页面立刻冒出一个「已锁定到 134…」——那只是当时余额最高的号，
+    # 页面立刻冒出「已锁定到 134…」——那只是当时余额最高的号，
     # 纯属兜底兜出来的幽灵锁定。没有锁就一个都不亮。
     if active:
         for r in rows:
@@ -1706,13 +1707,17 @@ def _daily_cap_view() -> dict[str, Any]:
     cfg = router.load_config().get("daily_credit_cap") or {}
     if not isinstance(cfg, dict):
         cfg = {}
+    eff = router_mod.daily_cap_effective(cfg)
     try:
         by_platform = store.credit_today_by_platform()
     except Exception:
         by_platform = {}
     return {
-        "enabled": bool(cfg.get("enabled", False)),
-        "limit": float(cfg.get("limit", 200) or 200),
+        "enabled": eff["enabled"],
+        "limit": eff["limit"],          # 生效值（基础 + 当日加码），供拦截口径一致
+        "base": eff["base"],            # 持久基础值（默认 200）
+        "extra": eff["extra"],          # 当日临时加码（次日自动归零）
+        "extra_day": eff["extra_day"],
         "today": {
             "workbuddy": float(by_platform.get("workbuddy", 0.0) or 0.0),
             "qoder": float(by_platform.get("qoder", 0.0) or 0.0),
@@ -1890,6 +1895,36 @@ async def api_save_schedule(request: Request) -> dict:
 
     router.save_config(cfg)
     return {"ok": True, **cfg, "models": _model_view()}
+
+
+@admin.post("/daily-cap-extra")
+async def api_daily_cap_extra(request: Request) -> dict:
+    """R2.63：当日临时加码 / 恢复。
+
+    body: {action:"add", amount:200} 累加；{action:"clear"} 清空。
+    加码只写带日期的 state，次日自动归零；绝不改持久的 router.json。
+    """
+    require_admin_token(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="invalid json")
+    cfg = router.load_config().get("daily_credit_cap") or {}
+    eff = router_mod.daily_cap_effective(cfg)
+    action = str((body or {}).get("action") or "")
+    if action == "add":
+        try:
+            amount = float((body or {}).get("amount") or 200)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="amount must be a number")
+        if amount <= 0 or amount > 1000000:
+            raise HTTPException(status_code=400, detail="amount out of range")
+        eff = router_mod.daily_cap_set_extra(eff["extra"] + amount, cfg)
+    elif action == "clear":
+        eff = router_mod.daily_cap_clear_extra(cfg)
+    else:
+        raise HTTPException(status_code=400, detail="unknown action")
+    return {"ok": True, "cap": _daily_cap_view()}
 
 
 @admin.post("/probe")
@@ -2223,7 +2258,7 @@ def _active_upstream() -> dict[str, Any]:
     """全站唯一的「当前上游」口径来源（P49）：模型 + 账号一体。
 
     返回调度器此刻实际会选的那个候选：
-      {"model": "hy4flash-free", "account": "<账号>",
+      {"model": "hy4flash-free", "account": "176****5292",
        "platform": "workbuddy", "platform_label": "WorkBuddy"}
 
     P49 之前只统一了**模型**口径（P40 接入页 → P48 模型页 → P49 顶栏/路由页），

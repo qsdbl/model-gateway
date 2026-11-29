@@ -1260,6 +1260,41 @@ class Store:
             ).fetchall()
         return {str(r["platform"] or "unknown"): float(r["c"] or 0.0) for r in rows}
 
+    # R2.64：按平台 → 账号 → 模型拆当日真实扣费，给「每 100 积分提醒」邮件
+    # 提供账号汇总 + 账号下模型明细。NULL 扣费不算钱（拿不到就别冒充账单）。
+    # 返回 {platform: {"total": float, "accounts": [{label, credit, models:[{name, credit}]}]}}
+    def credit_today_detail(self) -> dict[str, dict]:
+        day = time.strftime("%Y-%m-%d")
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT platform, account_label, model_name,
+                          coalesce(sum(actual_credit), 0) AS c
+                   FROM requests
+                   WHERE date(created_at,'unixepoch','localtime')=?
+                     AND actual_credit IS NOT NULL
+                   GROUP BY platform, account_label, model_name""",
+                (day,),
+            ).fetchall()
+        out: dict[str, dict] = {}
+        for r in rows:
+            plat = str(r["platform"] or "unknown")
+            acc = str(r["account_label"] or "unknown")
+            model = str(r["model_name"] or "unknown")
+            credit = float(r["c"] or 0.0)
+            p = out.setdefault(plat, {"total": 0.0, "accounts": {}})
+            p["total"] += credit
+            a = p["accounts"].setdefault(acc, {"credit": 0.0, "models": {}})
+            a["credit"] += credit
+            a["models"][model] = a["models"].get(model, 0.0) + credit
+        for p in out.values():
+            accs = []
+            for label, a in p["accounts"].items():
+                models = sorted(a["models"].items(), key=lambda kv: -kv[1])
+                accs.append({"label": label, "credit": a["credit"],
+                             "models": [{"name": k, "credit": v} for k, v in models]})
+            p["accounts"] = sorted(accs, key=lambda a: -a["credit"])
+        return out
+
     # R1 双模式统计：`public_model` 的过滤条件。历史数据是 personal-agent
     # （low 模式的直接前身，配置镜像），按建议归入 low，保证历史曲线不断档。
     # 返回 (sql_fragment, params)；model in (None,"all") 时不过滤。

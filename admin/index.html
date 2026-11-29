@@ -179,6 +179,10 @@ h1{font-size:22px;line-height:28px;font-weight:700;letter-spacing:.35px}
 /* R2.60：账号行收起态第三行（今日 N 积分 · N token · N 次请求）——
    用 label-2 比上面的累计口径略深，因为这是用户每天真正关心的那一行。 */
 .acc-today{color:var(--label-2);font-variant-numeric:tabular-nums}
+/* R2.64：桌面单行（继承 .rsub 的 nowrap+ellipsis）；手机端放不下才换行。 */
+@media(max-width:640px){
+  .acc-today{white-space:normal;overflow-wrap:anywhere;line-height:16px}
+}
 .rsub.wrap{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;
   -webkit-line-clamp:2;-webkit-box-orient:vertical}
 .rright{flex:0 0 auto;display:flex;align-items:center;gap:6px;font-size:13px;line-height:18px;color:var(--label-2)}
@@ -510,12 +514,18 @@ code{font-family:inherit}
 .capbox{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:8px}
 .caphead{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .caphead .lim{font-size:15px;line-height:20px;font-weight:600;
-  font-variant-numeric:tabular-nums}
+  font-variant-numeric:tabular-nums;font-family:inherit;background:none;border:0;
+  padding:0;color:var(--label-1);cursor:pointer;border-bottom:1px dashed var(--label-3)}
+.caphead .lim:hover{color:var(--accent);border-bottom-color:var(--accent)}
 .caphead .plusbtn{font-size:11px;line-height:14px;font-weight:600;padding:3px 8px;
   border-radius:999px;border:1px solid color-mix(in srgb,var(--accent) 45%,transparent);
   background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--accent);
-  cursor:pointer;white-space:nowrap}
+  font-family:inherit;cursor:pointer;white-space:nowrap}
 .caphead .plusbtn:hover{background:color-mix(in srgb,var(--accent) 18%,transparent)}
+/* 恢复按钮：中性灰，和「+200」的强调色区分，避免误以为是加码 */
+.caphead .plusbtn.undo{border-color:var(--separator);background:var(--fill);color:var(--label-2)}
+.caphead .plusbtn.undo:hover{background:var(--separator)}
+.caphint{font-size:11px;line-height:15px;color:var(--warn)}
 .capbar{display:flex;gap:4px;height:5px}
 .capbar>i{flex:1 1 0;background:var(--fill);border-radius:3px;overflow:hidden;position:relative}
 .capbar>i>b{position:absolute;inset:0 auto 0 0;display:block;background:var(--ok);
@@ -524,6 +534,7 @@ code{font-family:inherit}
 .capbar>i>b.full{background:var(--err)}
 .capmeta{font-size:11px;line-height:14px;color:var(--label-3);
   font-variant-numeric:tabular-nums}
+.capmeta .lbl{margin-right:10px;color:var(--label-2)}
 .capmeta .plat{display:inline-flex;align-items:center;gap:4px;margin-right:12px}
 .capmeta .plat em{font-style:normal;color:var(--label-2);font-weight:600}
 .card.off .capbar,.card.off .capmeta{opacity:.5}
@@ -911,6 +922,8 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
    挤在一起输入框右边缘会顶到卡片边框。560px 在笔记本上仍有余量，
    手机上走 max-width:100% 自然收窄。 */
 .alert.tplw{width:min(560px,100%)}
+/* R2.64：邮件预览弹层——要装下 600px 宽的邮件卡片，比模板编辑器再宽一点。 */
+.alert.preview{width:min(680px,100%)}
 .alert.tplw .tpl-wrap{padding:0 16px 14px}
 /* 编辑器里的输入框：撑满可用宽度、不许溢出父容器（box-sizing 必加，
    否则 width:100% 还会算上 padding+border 顶出右边）。 */
@@ -2836,7 +2849,7 @@ function dispLabel(l){
   if(/^1\d{10}$/.test(s)) return s.slice(0,3)+"****"+s.slice(-4);
   return s;
 }
-/* R2.46：凭据**文件名**的 stem 也是内部 label（主号.info / 轻率的保罗.qoder.json）。
+/* R2.46：凭据**文件名**的 stem 也是内部 label（账号.info / 昵称.qoder.json）。
    账号行标题早过了 dispLabel，但展开区「凭据→文件」直接显示 filename，
    把内部 label 原样漏了出来——这是全项目最后一处可见的「主号」。
    只映射第一个点之前的主干，扩展名（.info / .qoder.json）原样保留。 */
@@ -2861,20 +2874,31 @@ function platBadge(platform,label){
    以前 5 秒刷新只重绘了展开区的 24 小时图和汇总图，行上的数字是首次加载
    的快照——用户要刷新整页才动。这里按 data-acc 找到行，只改文本节点和
    ordering，不重建 DOM（保住展开态、滚动位置、图表实例）。 */
-function accTodayLine(u){
-  const todayBits=[`今日 ${creditText(Number(u.today||0))} 积分`];
+/* R2.64：「今日 N 积分 · N token · N 次请求」片段。token 用 tokText 中文
+   数量级（9177 万 / 1.2 亿），不甩 91,765,398 这种长串数字。 */
+function accTodayBits(u){
+  const bits=[`今日 ${creditText(Number(u.today||0))} 积分`];
   const tok=Number(u.today_tokens||0), req=Number(u.today_requests||0);
-  if(tok>0) todayBits.push(`${num(tok)} token`);
-  if(req>0) todayBits.push(`${req} 次请求`);
-  return todayBits.join(" · ");
+  if(tok>0) bits.push(`${tokText(tok)} token`);
+  if(req>0) bits.push(`${req} 次请求`);
+  return bits.join(" · ");
+}
+/* R2.64：累计「已用」和「今日」合并成一行——用户要求这两段放同一行，
+   手机端放不下才换行。首屏渲染和 5 秒就地刷新共用这一个函数，避免口径分叉。 */
+function accLineText(u,c){
+  const bits=[];
+  const used=(c||{}).used;
+  if(used!=null) bits.push(`已用 ${creditText(used)} 积分`);
+  bits.push(accTodayBits(u||{}));
+  return bits.join(" · ");
 }
 function paintAccountNumbers(items){
   if(!items||!items.length) return;
   for(const x of items){
     const row=document.querySelector(`.row[data-acc="${cssEsc(x.label)}"]`);
     if(!row) continue;
-    // 今日消耗行
-    const line=accTodayLine(x.usage||{});
+    // R2.64：已用 + 今日合并成 acc-today 一行（token 中文数量级）。
+    const line=accLineText(x.usage||{},x.credits||{});
     let el=row.querySelector(".acc-today");
     if(el){ if(el.textContent!==line) el.textContent=line; }
     else{
@@ -2890,12 +2914,6 @@ function paintAccountNumbers(items){
       const want=creditText(x.balance);
       const cur=bal.childNodes[0];
       if(cur && cur.nodeType===3 && cur.nodeValue.trim()!==want) cur.nodeValue=want;
-    }
-    // 副标题「已用 N 积分」（累计口径，只有值变了才写，避免把重新授权提示盖掉）
-    const sub=row.querySelector(".rmain > .rsub:not(.acc-today)");
-    if(sub && !sub.querySelector(".reauth-hint") && (x.credits||{}).used!=null){
-      const want=`已用 ${creditText(x.credits.used)} 积分`;
-      if(sub.textContent!==want) sub.textContent=want;
     }
     /* 展开区的「今日消耗 / 账单 / 剩余」也要跟着动——用户展开账号后
        盯着明细区，结果数字要刷页才变。 */
@@ -3047,22 +3065,20 @@ function accountRow(x){
   // 才闹出「账单 −0 却少了 1.8」的困惑。
   // R2.60：今日消耗不再藏在展开区——收起态就直出「今日 N 积分 · N token · N 次」。
   //   每项都带单位，避免「已用 1.8」和「今日 0.3」混成同一个数。
-  const head=[
-    (used!=null) ? `已用 ${creditText(used)} 积分` : null,
-  ].filter(Boolean).join(" · ");
-  // R2.62：文案统一由 accTodayLine 生成——5 秒刷新就地改这一行时用的是同一个
-  // 函数，两处各拼一份迟早会分叉（单位/顺序不一致）。
-  const todayLine=accTodayLine(u);
+  // R2.64：已用 + 今日合并到 acc-today 一行（宽屏一行、手机端自动换行）。
+  // 首屏与 5 秒就地刷新共用 accLineText，口径不会分叉。
+  const todayLine=accLineText(u,c);
   // R2.1：只有真正不参与调度的账号才标注（Qoder 未授权）。
   // 余额 0 不算——官方免费模型不消耗付费积分，余额 0 照样能用（服务器实调验证），
   // 所以 WorkBuddy 余额 0 的账号仍参与调度，不在这里标「不参与」。
   const noRoute = x.in_routing===false;
   const routeNote = noRoute && isQ ? "未授权 · 不参与调度" : "";
-  let sub = head || (isQ
-      // 小字不再重复账号名（标题已经显示了）——之前是「已授权 · 183…」，
+  // R2.64：「已用/今日」已挪到 acc-today 行，这里只留授权状态小字。
+  let sub = isQ
+      // 小字不再重复账号名（标题已经显示了）——之前是「已授权 · 手机号掩码」，
       // 同一行出现两次名字，把真正有用的信息挤到右边去了。
       ? (q.authorized ? "已授权" : "未授权 · 点右侧「授权」")
-      : (x.balance!=null ? "余额已读取" : "余额暂不可用"));
+      : (x.balance!=null ? "余额已读取" : "余额暂不可用");
   if(routeNote) sub = sub ? `${sub} · ${routeNote}` : routeNote;
   // R2.42：红色「重新授权」只认后端 renew.needs_reauth（续期失败/凭据已过期）。
   // 不能再用 balance==null 推断「需重新授权」——账单接口 401 与签到接口鉴权口径不同，
@@ -3832,6 +3848,7 @@ function taskRowHTML(t){
       <div class="tsub">${taskScheduleText(t)} · ${esc(last)}${res}</div>
     </div>
     <div class="tright">
+      <button type="button" class="tedit" data-trun="${esc(t.id)}" aria-label="立即运行${esc(t.name)}">运行</button>
       <button type="button" class="tedit" data-tedit="${esc(t.id)}" aria-label="编辑${esc(t.name)}">编辑</button>
       <button type="button" class="swio" data-tsw="${esc(t.id)}"
         aria-pressed="${on?"true":"false"}" aria-label="${esc(t.name)}开关"></button>
@@ -3844,9 +3861,9 @@ function tasksSectionHTML(snap){
   if(!list.length) return `<div class="group"><div class="ghead">定时任务</div>
     <div class="card"><div class="trow"><div class="tmain">
     <div class="tsub">加载中…</div></div></div></div></div>`;
-  const runner=(snap&&snap.runner)||{};
-  const runTip=runner.running?"后台线程运行中":"后台线程未运行";
-  return `<div class="group"><div class="ghead">定时任务<span class="trun">${esc(runTip)}</span></div>
+  /* R2.63：标题只写「定时任务」——运行状态靠下方每行开关体现，
+     不再在标题后挂线程状态的重复描述（用户明确要求）。 */
+  return `<div class="group"><div class="ghead">定时任务</div>
     <div class="card">${list.map(taskRowHTML).join("")}</div></div>`;
 }
 
@@ -3861,6 +3878,7 @@ function mailRowHTML(m){
       <div class="tsub">${sub}</div>
     </div>
     <div class="tright">
+      <button type="button" class="tedit" data-mprev="${esc(m.id)}" aria-label="预览${esc(m.name)}">预览</button>
       ${canEdit?`<button type="button" class="tedit" data-medit="${esc(m.id)}" aria-label="编辑${esc(m.name)}模板">编辑</button>`:""}
       <button type="button" class="swio" data-msw="${esc(m.id)}"
         aria-pressed="${on?"true":"false"}" aria-label="${esc(m.name)}开关"></button>
@@ -4006,6 +4024,18 @@ function bindTaskSections(){
       toast((!on?"已启用 ":"已暂停 ")+taskName(id));
     }catch(e){ b.disabled=false; toast("保存失败："+e.message); }
   });
+  /* R2.64：任务「运行」——后端已有 /tasks/{id}/run 手动触发接口，之前前端没接线。
+     就地更新「上次运行」，不整页刷新。 */
+  document.querySelectorAll("[data-trun]").forEach(b=>b.onclick=async ()=>{
+    const id=b.dataset.trun;
+    b.disabled=true; const old=b.textContent; b.textContent="运行中…";
+    try{
+      const r=await postJSON("tasks/"+encodeURIComponent(id)+"/run",{});
+      toast(r&&r.ok?`已运行 ${taskName(id)}`:`运行失败：${r&&r.error||"未知"}`);
+      if(r&&r.ok){ TASK_SNAP=await getJSON("tasks"); repaintTaskSections(); }
+    }catch(e){ toast("运行请求失败："+(e.message||""),"err"); }
+    finally{ b.disabled=false; if(b.isConnected) b.textContent=old; }
+  });
   /* 任务编辑：弹窗里改间隔 / 时刻 / 隔几天，不在页面上展开 */
   document.querySelectorAll("[data-tedit]").forEach(b=>b.onclick=async ()=>{
     const id=b.dataset.tedit;
@@ -4018,6 +4048,28 @@ function bindTaskSections(){
       TASK_SNAP=r; repaintTaskSections();
       toast(taskName(id)+" 已更新");
     }catch(e){ toast("保存失败："+e.message); }
+  });
+
+  /* R2.64：邮件「预览」——后端已有 /mails/{id}/preview 返回整页卡片邮件，
+     塞进 iframe 在看，不依赖浏览器原生弹窗，也不把 token 暴露在地址栏。 */
+  document.querySelectorAll("[data-mprev]").forEach(b=>b.onclick=async ()=>{
+    const id=b.dataset.mprev;
+    const ov=document.getElementById("infoOverlay"), box=document.getElementById("infoAlert");
+    box.className="alert preview";
+    box.innerHTML=`<div class="head"><h2>预览 · ${esc(mailName(id))}</h2></div>
+      <div style="padding:0 12px 12px"><iframe id="mailPreviewFrame"
+        title="邮件预览" style="width:100%;height:min(70dvh,720px);border:1px solid var(--separator);
+        border-radius:10px;background:#f2f2f7"></iframe></div>
+      <div class="acts"><button type="button" data-act="ok" class="primary">关闭</button></div>`;
+    const close=()=>{ ov.classList.remove("show"); box.innerHTML=""; box.className="alert"; };
+    box.querySelector('[data-act="ok"]').onclick=close;
+    ov.classList.add("show");
+    try{
+      const r=await fetch(API("mails/"+encodeURIComponent(id)+"/preview"),
+        {credentials:"same-origin",headers:{"Accept":"text/html"}});
+      const f=document.getElementById("mailPreviewFrame");
+      if(f&&f.contentDocument){ f.contentDocument.open(); f.contentDocument.write(await r.text()); f.contentDocument.close(); }
+    }catch(e){ toast("预览加载失败："+(e.message||"")); }
   });
 
   /* 邮件开关 */
@@ -4617,7 +4669,11 @@ function swDrawRecent(){
   const body=rows.map(a=>{
     const qd=(a.platform||"").toLowerCase()==="qoder";
     const plat=qd?"QD":"WB", platColor=qd?"#8944AB":"#0A62C4";
-    // R2.24：去掉行内 low/high 徽章——顶部汇总已有标签色区分；改由模型名字体颜色区分。
+    /* R2.24 曾去掉行内 low/high 徽章、改由模型名字体颜色区分；R2.63 补充按用户最新
+       要求加回档位角标——用 tier-low/tier-high（与请求日志、文字明细、模型分布统一口径），
+       不用旧的 sw-mode-pill 配色。聚合行可能同含两档，如实都显示（不丢失构成）。 */
+    const tier=(a.low>0?'<span class="pill tier-low" title="low · 低成本档">LOW</span>':'')
+      +(a.high>0?'<span class="pill tier-high" title="high · 高质量档">HIGH</span>':'');
     // 有扣费/失败才补一笔。
     /* R2.25：窄屏一行显示——积分用「N分」更短（红色数字语义已够），失败同理去空格。 */
     const extra=(a.errors?`<span style="color:var(--err)">${a.errors}失败</span>`:"")
@@ -4629,7 +4685,7 @@ function swDrawRecent(){
       <div class="swrecent-name">
         <span style="color:${platColor};font-weight:600;font-size:11px;flex:none">${plat}</span>
         ${acctDisp?`<span class="swrecent-acct" title="${esc(a.account)}">${esc(acctDisp)}</span>`:""}
-        <b class="${a.high?"m-high":"m-low"}">${esc(a.model||"—")}</b>
+        <b class="${a.high?"m-high":"m-low"}">${esc(a.model||"—")}</b>${tier}
       </div>
       <div class="swrecent-stat">
         <b>${a.requests} 次</b>
@@ -4730,7 +4786,7 @@ function swDrawFlow(){
      所以左右两侧各加一个角色后缀区分，标签里再把后缀去掉。 */
   const L=n=>"« "+n, R=n=>n+" »";
   const strip=n=>String(n).replace(/^« | »$/g,"");
-  /* R1.3：节点名形如「WB 183… · hy4flash-free」，一行放不下会被截成
+  /* R1.3：节点名形如「WB 账号 · hy4flash-free」，一行放不下会被截成
      「hy4f...」。标签改成两行：账号一行、模型一行，各自都短，完整可读。 */
   const twoLine=n=>strip(n).replace(" · ","\n");
   /* R2.27：标签两行显示（账号/模型各一行）。关键教训——series 级 label 的
@@ -4907,8 +4963,10 @@ function renderRequests(items,sw){
 
 /* ==================== 调度（P37） ==================== */
 let SCH={data:null,
-  // R2.5：low/high 列表折叠态（默认收起，只显示前 3 个）；重绘时保留。
-  expand:{low:false,high:false}};
+  /* R2.63：默认展开全部——用户两次反馈「hunyuan-chat / 禁用按钮没看到」，
+     根因是默认只显示前 3 行，其余 .folded 被 display:none 藏了。列表带
+     .scroll-list 限高，展开也不会把页面撑爆；想收起点「收起」按钮即可。 */
+  expand:{low:true,high:true}};
 /* P41：预览用的请求长度。免费只在一段长度内，长度变了排序也变。 */
 let SCH_TOKENS=200;
 
@@ -4952,6 +5010,7 @@ function bindDailyCap(){
   const cur=()=>{
     const c=(SCH.data&&SCH.data.daily_credit_cap)||{};
     return {enabled:!!c.enabled, limit:Number(c.limit||200)||200,
+            base:Number(c.base||200)||200, extra:Number(c.extra||0)||0,
             today:(c.today||{})};
   };
   const save=async patch=>{
@@ -4960,13 +5019,38 @@ function bindDailyCap(){
       await load("routes");
     }catch(e){ toast("保存失败："+e.message); }
   };
+  /* R2.63：编辑的是「基础值」（持久），不是生效值。点数字弹输入。 */
+  const edit=tile.querySelector('[data-cap="edit"]');
+  if(edit) edit.onclick=async()=>{
+    const c=cur();
+    const v=await inputDialog({title:"编辑每日上限",label:"基础上限（积分）",
+      message:"这是每天默认的上限；点「+200」加码只当日生效、次日自动归零。",
+      value:String(c.base),type:"number",hint:"范围 1–1000000"});
+    if(v==null) return;
+    const n=Number(v);
+    if(!Number.isFinite(n)||n<1||n>1000000){ toast("请输入 1–1000000 之间的数字"); return; }
+    await save({limit:Math.round(n)});
+  };
+  /* +200 走当日临时加码接口，不改持久配置；加码后多出「恢复」按钮。 */
   const plus=tile.querySelector('[data-cap="plus"]');
   if(plus) plus.onclick=async()=>{
-    const c=cur();
-    const next=Math.min(1000000,c.limit+200);
     plus.disabled=true;
-    toast("上限已调到 "+num(next)+" 积分");
-    await save({limit:next});
+    try{
+      const r=await postJSON("daily-cap-extra",{action:"add",amount:200});
+      SCH.data.daily_credit_cap=r.cap;
+      renderSchedule(SCH.data);
+      toast("今日上限已加 200 积分（次日归零）");
+    }catch(e){ toast("加码失败："+e.message); plus.disabled=false; }
+  };
+  const reset=tile.querySelector('[data-cap="reset"]');
+  if(reset) reset.onclick=async()=>{
+    reset.disabled=true;
+    try{
+      const r=await postJSON("daily-cap-extra",{action:"clear"});
+      SCH.data.daily_credit_cap=r.cap;
+      renderSchedule(SCH.data);
+      toast("已恢复今日上限");
+    }catch(e){ toast("恢复失败："+e.message); reset.disabled=false; }
   };
   const sw=tile.querySelector('[data-cap="toggle"]');
   if(sw) sw.onclick=async()=>{
@@ -4991,8 +5075,9 @@ function capBarHTML(cap){
     return `<i title="${esc(PLAT_FULL[k]||k)} ${num(used)} / ${num(limit)}"><b class="${cls}" style="width:${pct}%"></b></i>`;
   }).join("");
   const meta=plats.map(([k,n])=>`<span class="plat"><em>${n}</em>${num(Number(today[k]||0))}</span>`).join("");
+  /* R2.63：「今日已用」放最前，后面才是各平台数字——先说口径再看数。 */
   return `<div class="capbar">${bars}</div>
-    <div class="capmeta">${meta}今日已用</div>`;
+    <div class="capmeta"><span class="lbl">今日已用</span>${meta}</div>`;
 }
 
 /* 自绘下拉：<button> + 弹层（原生 <select> 的展开面板无法控制样式，
@@ -5170,6 +5255,10 @@ function renderSchedule(d){
   });
 
   let h="";
+  /* R2.63：路由页也要有「恢复默认」条——临时禁用后用户在这里就能一键还原，
+     不用跳到模型页。paintDispatchTop() 按 id 找容器，与模型页共用同一 id
+     （同一时刻只有一个 tab 在 DOM 里，不冲突）。 */
+  h+=`<div id="dispatchBar" hidden></div>`;
 
   /* --- P15 遗留手动锁：必须显眼地提示并可一键清除 --- */
   if(d.legacy_lock){
@@ -5221,11 +5310,13 @@ function renderSchedule(d){
     <div class="srow caprow" id="dailyCapTile">
       <div class="capbox">
         <div class="caphead">
-          <span class="lim">每日上限 ${esc(num(cap.limit||200))} 积分</span>
+          <button type="button" class="lim" data-cap="edit" title="点击编辑基础上限">每日上限 ${esc(num(cap.base||200))} 积分</button>
           <button type="button" class="plusbtn" data-cap="plus">+200</button>
+          ${cap.extra>0?`<button type="button" class="plusbtn undo" data-cap="reset" title="清除今日加码，恢复基础值">恢复 ${esc(num(cap.extra))}</button>`:""}
           ${cap.enabled?"":pill("未开启","plain")}
         </div>
         ${capBarHTML(cap)}
+        ${cap.extra>0?`<div class="caphint">今日临时加码 ${esc(num(cap.extra))} 积分 · 次日自动归零</div>`:""}
       </div>
       <div class="sv"><button type="button" class="swio" data-cap="toggle"
         aria-pressed="${cap.enabled?"true":"false"}" aria-label="每日积分消耗上限"></button></div>
@@ -5481,6 +5572,9 @@ function bindSchedule(){
   const pm=document.getElementById("probeMode");
   if(pm) popSelect(pm,async v=>{ await saveSchedule({probe_mode:v}); });
   bindDailyCap();
+  /* R2.63：路由页也拉临时禁用清单——顶部「恢复默认」条 + low 行按钮态。
+     paintDispatchBar() 只改文本/class，不重建 DOM，不会让页面跳动。 */
+  loadDispatch().then(syncRouteBanRows);
   const hb=document.getElementById("healthProbeBtn");
   if(hb) hb.addEventListener("click",async()=>{
     hb.disabled=true;
@@ -5602,33 +5696,48 @@ function applyBanRow(row,variants,off){
   if(b){ b.setAttribute("aria-pressed",off?"true":"false"); b.textContent=off?"已停用":"停用"; }
 }
 
-/* 停用 / 启用模型
-     R2.60：改走 /models/dispatch 的 perm/restore，**不整页重绘**——以前
-     saveSchedule 后会 load("routes") 把整张页面重建一遍，点了按钮页面跳一下。
-     现在只就地改这一行的按钮态 + 「已停用」徽标 + 该行淡化。 */
+/* R2.63：拉完 DISP 后把路由页 low 行的按钮态同步成真实调度状态——
+   永久禁用（disabled_models）+ 临时禁用（DISP.state）都算「已停用」。
+   不重建 DOM，只改 class 和按钮文案，避免页面跳动。 */
+function syncRouteBanRows(){
+  const disabled=new Set((SCH.data&&SCH.data.disabled_models)||[]);
+  document.querySelectorAll("#orderlist .orderrow").forEach(row=>{
+    const variants=(row.dataset.variants||row.dataset.model||"").split(",").filter(Boolean);
+    const off=variants.some(m=>disabled.has(m)||!!dispatchStateOf(m));
+    applyBanRow(row,variants,off);
+  });
+}
+
+  /* 停用 / 启用模型
+     R2.63：点「停用」弹窗选临时 / 永久（之前只有永久，用户反馈没看到临时选项）。
+     R2.60：改走 /models/dispatch，**不整页重绘**——以前 saveSchedule 后 load("routes")
+     把整页重建一遍，点了按钮页面跳一下。现在只就地改按钮态 + 行淡化。 */
   document.querySelectorAll("[data-ban]").forEach(b=>b.onclick=async e=>{
     e.stopPropagation();
     const row=b.closest(".orderrow");
     const variants=(row.dataset.variants||row.dataset.model||"").split(",").filter(Boolean);
     if(!variants.length) return;
     const isOff=b.getAttribute("aria-pressed")==="true";
-    // 合并行按「当前是否已停用」决定整体开/关，同模型的全部 variant 一起写，
-    // 避免只停用一侧、另一侧仍参与调度。
-    const action=isOff?"restore":"perm";
-    const next=new Set((SCH.data&&SCH.data.disabled_models)||[]);
-    variants.forEach(x=>{ if(isOff) next.delete(x); else next.add(x); });
-    // 先乐观更新 UI，失败再回滚
-    const prev=SCH.data&&SCH.data.disabled_models?[...SCH.data.disabled_models]:[];
-    if(SCH.data) SCH.data.disabled_models=[...next];
-    applyBanRow(row,variants,!isOff);
-    try{
-      const r=await postJSON("models/dispatch",{model:variants[0],action});
-      if(r&&r.dispatch_state){ DISP.state=r.dispatch_state; DISP.temp=r.temp_disabled||[]; }
-    }catch(err){
-      if(SCH.data) SCH.data.disabled_models=prev;
-      applyBanRow(row,variants,isOff);
-      toast((isOff?"启用":"停用")+"失败："+err.message);
+    if(isOff){
+      // 已停用 → 直接恢复（无论临时还是永久）
+      for(const model of variants) await dispatchModel(model,"restore");
+      const next=new Set((SCH.data&&SCH.data.disabled_models)||[]);
+      variants.forEach(x=>next.delete(x));
+      if(SCH.data) SCH.data.disabled_models=[...next];
+      applyBanRow(row,variants,false);
+      return;
     }
+    // 未停用 → 弹窗选临时 / 永久
+    const choice=await dispatchChoice(variants[0]);
+    if(!choice) return;
+    for(const model of variants) await dispatchModel(model,choice,choice==="temp"?24:0);
+    if(choice==="perm"){
+      const next=new Set((SCH.data&&SCH.data.disabled_models)||[]);
+      variants.forEach(x=>next.add(x));
+      if(SCH.data) SCH.data.disabled_models=[...next];
+    }
+    applyBanRow(row,variants,true);
+    paintDispatchTop();   // 临时禁用后顶部出现「恢复默认」
   });
 
   /* 上移 / 下移：DOM 已移动，只 quiet 保存，不整页重绘 */

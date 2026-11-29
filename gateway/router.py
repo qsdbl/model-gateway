@@ -17,11 +17,75 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 from .config import settings
 from .context import tool_round_signature
+
+
+# ---------------------------------------------------------------------------
+# R2.63：每日积分上限的「当前生效值」
+#
+# 用户拍板：点 +200 是**当日临时**加码，隔天自动清零；而直接编辑的「基础值」
+# 是持久的。两件事分开存，绝不把临时加码写回持久配置——否则第二天就回不去了。
+#   - 基础值：router.json 的 daily_credit_cap.limit（默认 200）
+#   - 临时加码：settings 表 state:daily_cap_extra = {"date":"YYYY-MM-DD","extra":N}
+# 生效值 = 基础值 +（加码日期 == 今天 ? extra : 0）。
+# ---------------------------------------------------------------------------
+DAILY_CAP_EXTRA_KEY = "daily_cap_extra"
+
+
+def daily_cap_effective(cfg: dict | None = None) -> dict:
+    """返回每日上限的完整视图：基础值 / 当日加码 / 生效值 / 加码日期。"""
+    from .store import store
+
+    cfg = cfg if isinstance(cfg, dict) else {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    try:
+        base = float(cfg.get("limit", 200) or 200)
+    except (TypeError, ValueError):
+        base = 200.0
+    today = date.today().isoformat()
+    extra = 0.0
+    extra_day = ""
+    try:
+        raw = store.get_admin_state(DAILY_CAP_EXTRA_KEY) or {}
+        if isinstance(raw, dict):
+            extra_day = str(raw.get("date") or "")
+            if extra_day == today:
+                extra = float(raw.get("extra") or 0)
+    except Exception:
+        pass
+    return {
+        "enabled": bool(cfg.get("enabled", False)),
+        "base": base,
+        "extra": extra,
+        "extra_day": extra_day,
+        "limit": base + extra,
+        "date": today,
+    }
+
+
+def daily_cap_set_extra(extra: float, cfg: dict | None = None) -> dict:
+    """设置当日临时加码（写带日期的 state，次日读不到自动归零）。"""
+    from .store import store
+
+    store.set_admin_state(DAILY_CAP_EXTRA_KEY, {
+        "date": date.today().isoformat(), "extra": max(0.0, float(extra)),
+    })
+    return daily_cap_effective(cfg)
+
+
+def daily_cap_clear_extra(cfg: dict | None = None) -> dict:
+    """清掉当日加码（恢复按钮）：只删临时值，不动持久基础值。"""
+    from .store import store
+
+    store.set_admin_state(DAILY_CAP_EXTRA_KEY,
+                          {"date": date.today().isoformat(), "extra": 0.0})
+    return daily_cap_effective(cfg)
 
 
 @dataclass

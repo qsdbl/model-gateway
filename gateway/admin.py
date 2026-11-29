@@ -266,10 +266,13 @@ def _high_model_items() -> list[dict]:
     high tab 的显示白名单，只剩 2 个模型。其实 scheduler 里 model_order 只是
     **排序键**（不在清单里的 rank=10000，仍作为兜底候选参与调度），不是独占
     白名单。用户要的是「所有支持的模型都放出来，点哪个切哪个」——所以这里
-    列出双平台全部 chat 模型，只排除官方免费池（hy4flash-free 是 low 专属）。
+    列出双平台全部 chat 模型。
 
-    启用清单仍**保留并生效**：命中的模型标 high #N 排在最前（与路由页一致），
-    其余排在后面；写置顶（manual_model_high）就是这个全量列表里点选的 id。
+    R2.61：取消「官方免费池是 low 专属所以 high 不列」的旧假设。用户明确：
+    免费池身份和 high 显示是**两回事、不互斥**——路由页 high 启用列表里勾了
+    hy4flash-free，high 页就必须列出它（可点选切换）。显示与否只看「是不是
+    chat 模型」，不再因 is_free_pool 排除。启用清单仍作为排序键：命中项标
+    high #N 排在最前，其余排在后面。
     """
     cfg = router.load_config()
     profiles = cfg.get("profiles") or {}
@@ -284,10 +287,10 @@ def _high_model_items() -> list[dict]:
     # 按小写名合并同名（WB glm-5.3-flash 与 Qoder GLM-5.3-Flash 是一行）
     merged: dict[str, dict] = {}
     for m in source:
+        # R2.61：只按「是不是 chat 模型」过滤。官方免费池（hy4flash-free 等）
+        # 不再排除——路由 high 启用列表勾了它，high 页就该显示、可点选切换。
         if (m.get("kind") or "chat") != "chat":
             continue
-        if m.get("is_free_pool"):
-            continue  # 官方免费池是 low 专属，high 全是强模型档
         key = str(m.get("model") or "").lower()
         if not key:
             continue
@@ -344,6 +347,45 @@ def _high_model_items() -> list[dict]:
     out.sort(key=lambda x: (x["_rank"], x["model_name"].lower()))
     for it in out:
         it.pop("_rank", None)
+    return out
+
+
+def _enabled_model_items(mode: str) -> list[dict]:
+    """路由页该档 `model_order` 勾启用、按顺序的模型清单（供模型页展示）。
+
+    R2.61：用户要的是「启用列表里勾了什么，模型页就显示什么」。这里严格按
+    `profiles.<mode>.model_order` 的原始顺序返回，每项带 platform / 展示名 /
+    倍率 / 免费池身份（从同源 model_view 里查，查不到就用 id 兜底）。
+    与本档全量列表是**两回事、不互斥**：全量仍列所有 chat 模型，这个区块
+    单独展示「路由页已启用」的那一组，点任一模型同样可切换。
+    """
+    cfg = router.load_config()
+    profiles = cfg.get("profiles") or {}
+    prof = profiles.get(mode) or {}
+    order = [str(x) for x in (prof.get("model_order") or [])]
+    if not order:
+        return []
+    # 同源目录：按小写名建索引，取展示信息（含 Qoder）
+    try:
+        view = _model_view(est_tokens=200, include_qoder=True)
+    except Exception:
+        view = []
+    by_name: dict[str, dict] = {}
+    for m in view:
+        by_name.setdefault(str(m.get("model") or "").lower(), m)
+    out: list[dict] = []
+    for i, mid in enumerate(order):
+        m = by_name.get(mid.lower()) or {}
+        out.append({
+            "rank": i + 1,
+            "model_name": mid,
+            "display_name": m.get("display_name") or mid,
+            "platform": m.get("platform") or "workbuddy",
+            "is_free_pool": bool(m.get("is_free_pool")),
+            "price_factor": m.get("factor"),
+            "pricing": ("free" if m.get("is_free_pool")
+                        else ("unknown" if m.get("factor") is None else "fixed")),
+        })
     return out
 
 
@@ -1082,6 +1124,7 @@ async def api_models(request: Request) -> dict:
                 "blocked": blocked,
                 "recent_schedule": recent,
                 "mode": mode,
+                "enabled_models": _enabled_model_items(mode),
                 "manual_model": _current_manual_model(mode)}
     import time
     # P48：这里原来用 effective_model()（P15 手动锁/默认值），和接入页的
@@ -1120,7 +1163,8 @@ async def api_models(request: Request) -> dict:
         active_acc = _active_account_for(mode, active_preview)
         return {"items": items, "active_account": active_acc,
                 "blocked": blocked, "recent_schedule": recent,
-                "mode": mode, "manual_model": _current_manual_model(mode)}
+                "mode": mode, "enabled_models": _enabled_model_items(mode),
+                "manual_model": _current_manual_model(mode)}
     items = []
     for r in rows:
         promo = r["promotion_until"]
@@ -1157,6 +1201,7 @@ async def api_models(request: Request) -> dict:
             "blocked": blocked,
             "recent_schedule": recent,
             "mode": mode,
+            "enabled_models": _enabled_model_items(mode),
             "manual_model": _current_manual_model(mode)}
 
 

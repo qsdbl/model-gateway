@@ -198,6 +198,18 @@ h1{font-size:22px;line-height:28px;font-weight:700;letter-spacing:.35px}
 /* R2.6：真免费模型用暖橙 FREE 角标，和同名付费模型一眼可分。
    付费方不额外加角标（避免列表噪音），靠「有/无 FREE」区分即可。 */
 .pill.free{color:#B45309;background:rgba(245,158,11,.16)}
+/* R2.61：请求日志 low/high 档位角标。low 冷蓝、high 暖紫，和平台角标区分。 */
+.pill.tier-low{color:#185FA5;background:rgba(24,95,165,.14)}
+.pill.tier-high{color:#8944AB;background:rgba(137,68,171,.16)}
+/* R2.61：high 页「路由页已启用模型」清单 chip。 */
+.enbar{display:flex;flex-wrap:wrap;gap:8px;padding:12px}
+.enchip{display:inline-flex;align-items:center;gap:6px;font:inherit;font-size:12px;cursor:pointer;
+  padding:6px 10px;border-radius:9px;border:1px solid var(--line);background:var(--bg);
+  color:var(--fg);line-height:1.2}
+.enchip:hover{border-color:var(--accent)}
+.enchip.active{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent)}
+.enchip .enrank{font-size:10px;font-weight:700;color:var(--label-3)}
+.enchip .enname{font-weight:600}
 /* R2.47：最近调度「同一模型多个账号」的 chip 列表。
    flex-wrap 天然响应式：宽屏一行放多个、手机端自动换行，不需要 JS 算列数。
    每个 chip 自带「掩码名 · N 次 · 最近 HH:MM:SS」，和信息密度一致。 */
@@ -1607,7 +1619,7 @@ async function load(p){
     d=await getJSON(path);
   }
   catch(e){ if(e.auth) return; body.innerHTML='<div class="empty">加载失败：'+esc(e.message)+'</div>'; return; }
-  if(p==="models") renderModels(d.items||d, d.active_account||null, d.recent_schedule||null, d.blocked||null, d.manual_model||null, d.mode||M.mode);
+  if(p==="models") renderModels(d.items||d, d.active_account||null, d.recent_schedule||null, d.blocked||null, d.manual_model||null, d.mode||M.mode, d.enabled_models||[]);
   else if(p==="accounts") renderAccounts(d);
   else if(p==="requests"){
     // P48：切换历史单独取（折叠后的段），失败不影响请求列表本身
@@ -1624,7 +1636,7 @@ async function load(p){
 
 /* ==================== 模型 ==================== */
 /* R2.51：模型页有 low / high 两个档位 tab，各自看本档当前调度。默认 low。 */
-const M={q:"",scope:"rec",mode:"low",open:new Set(),items:[],active:null,activeAcc:null,blocked:null,manualModel:null,recentSchedule:null};
+const M={q:"",scope:"rec",mode:"low",open:new Set(),items:[],active:null,activeAcc:null,blocked:null,manualModel:null,recentSchedule:null,enabledModels:[]};
 
 function groupOf(x){
   if(x.kind&&x.kind!=="chat") return "gen";
@@ -1655,9 +1667,11 @@ function defaultOpen(scope){
   return ["free","low"];
 }
 
-function renderModels(items,activeAcc,recentSchedule,blocked,manualModel,mode){
+function renderModels(items,activeAcc,recentSchedule,blocked,manualModel,mode,enabledModels){
   const body=document.getElementById("body");
   M.items=items||[];
+  // R2.61：路由页本档勾启用的模型清单（按配置顺序），high 页单独一块展示
+  M.enabledModels=enabledModels||[];
   // R2.51：low / high 档位切换；high 不显示免费池。
   M.mode=(mode==="high")?"high":"low";
   // R2.51：当前档位的置顶模型，控制「恢复自动调度」按钮
@@ -1682,6 +1696,7 @@ function renderModels(items,activeAcc,recentSchedule,blocked,manualModel,mode){
       <button type="button" role="tab" data-mm="high" aria-selected="${isHigh}">high · 高质量</button>
     </div>
     ${isHigh?"":'<div id="freebar"></div>'}
+    <div id="enabledBar"></div>
     <div class="search">
       <svg viewBox="0 0 16 16"><path d="M11.7 10.3a6 6 0 1 0-1.4 1.4l3.3 3.3 1.4-1.4-3.3-3.3zM6.5 10.5a4 4 0 1 1 0-8 4 4 0 0 1 0 8z"/></svg>
       <input id="mq" placeholder="搜索模型名或用途" value="${esc(M.q)}" autocomplete="off">
@@ -1714,8 +1729,9 @@ function renderModels(items,activeAcc,recentSchedule,blocked,manualModel,mode){
       if(d){
         M.items=d.items||[]; M.activeAcc=d.active_account||null;
         M.blocked=d.blocked||null; M.recentSchedule=d.recent_schedule||null;
+        M.enabledModels=d.enabled_models||[];
         M.active=M.items.find(i=>i.active)||null;
-        paintModels();
+        paintModels(); paintEnabledBar();
       }
     }catch(e){ toast("恢复失败："+e.message); }
   };
@@ -1728,6 +1744,7 @@ function renderModels(items,activeAcc,recentSchedule,blocked,manualModel,mode){
     paintModels();
   });
   paintModels();
+  paintEnabledBar();           // R2.61：high 页「路由页已启用模型」清单
   if(!isHigh) paintFreeBar();  // R2.51：high 档没有免费池
   loadDispatch();              // R2.60：拉临时禁用清单 → 顶部「恢复默认」+ 行内按钮态
 }
@@ -1810,6 +1827,28 @@ function modelRow(x){
     <div class="rright">${right}</div></div>`;
 }
 
+/* R2.61：high 页顶部「路由页已启用模型」清单——按路由页 model_order 原始顺序
+   展示本档勾启用的模型，点任一项即置顶切换到它。与下方全量模型列表不互斥。 */
+function paintEnabledBar(){
+  const bar=document.getElementById("enabledBar");
+  if(!bar) return;
+  if(M.mode!=="high" || !M.enabledModels.length){ bar.innerHTML=""; return; }
+  const rows=M.enabledModels.map(m=>{
+    const active=M.active&&String(M.active.model_name).toLowerCase()===String(m.model_name).toLowerCase();
+    const free=m.is_free_pool?'<span class="pill ok">免费</span>':"";
+    const badge=platBadge(m.platform);
+    return `<button type="button" class="enchip${active?" active":""}" data-enmodel="${esc(m.model_name)}" title="点击置顶到 ${esc(m.display_name||m.model_name)}">`
+      +`<span class="enrank">#${m.rank}</span>${badge}<span class="enname">${esc(m.display_name||m.model_name)}</span>${free}${active?'<span class="tick">✓</span>':""}</button>`;
+  }).join("");
+  bar.innerHTML=`<div class="group"><div class="ghead">路由页 HIGH 已启用模型 · ${M.enabledModels.length} 个（点击切换）</div><div class="card enbar">${rows}</div></div>`;
+  bar.querySelectorAll("[data-enmodel]").forEach(el=>el.onclick=async()=>{
+    const mid=el.dataset.enmodel;
+    const full=M.items.find(i=>String(i.model_name).toLowerCase()===String(mid).toLowerCase());
+    if(full&&full.active){ toast("已经是当前模型"); return; }
+    await switchModel(full||{model_name:mid,display_name:mid});
+  });
+}
+
 function paintModels(){
   const box=document.getElementById("mlist");
   const visible=M.items.filter(modelVisible);
@@ -1827,9 +1866,9 @@ function paintModels(){
     const groups=[];
     const gi=new Map();
     for(const it of (rs.items||[])){
-      // R2.54：high 档「最近调度」不该出现免费池模型（hy4flash-free 等）——
-      // 那是 low 的历史，混进来会让用户以为 high 在用免费模型。
-      if(M.mode==="high" && it.is_free_pool) continue;
+      // R2.61：「最近实际调度」照实显示——high 档真调了 hy4flash-free 也要列出来，
+      // 否则唯一一条免费池调度被过滤后整块区域空白，用户以为没调度。免费池身份
+      // 只是一个「免费」角标，不是排除条件，与 low/high 分档不互斥。
       const k=(it.platform||"?")+"|"+it.model_name;
       let g=gi.get(k);
       if(!g){ g={platform:it.platform,model:it.model_name,
@@ -1991,9 +2030,10 @@ async function switchModel(x){
       if(d){
         M.items=d.items||[]; M.activeAcc=d.active_account||null;
         M.blocked=d.blocked||null; M.recentSchedule=d.recent_schedule||null;
+        M.enabledModels=d.enabled_models||[];
         M.active=M.items.find(i=>i.active)||null;
         M.manualModel=d.manual_model||null;
-        paintModels();
+        paintModels(); paintEnabledBar();
       }
     }catch(e){}
     // R2.51：置顶后补出「恢复默认」按钮（只清本档位，不改 DOM 结构就地加）
@@ -2014,7 +2054,8 @@ async function switchModel(x){
           if(d){
             M.items=d.items||[]; M.activeAcc=d.active_account||null;
             M.blocked=d.blocked||null; M.recentSchedule=d.recent_schedule||null;
-            M.active=M.items.find(i=>i.active)||null; paintModels();
+            M.enabledModels=d.enabled_models||[];
+            M.active=M.items.find(i=>i.active)||null; paintModels(); paintEnabledBar();
           }
         }catch(e){ toast("恢复失败："+e.message); }
       };
@@ -2075,8 +2116,9 @@ async function afterDispatchChange(){
     if(d){
       M.items=d.items||[]; M.activeAcc=d.active_account||null;
       M.blocked=d.blocked||null; M.recentSchedule=d.recent_schedule||null;
+      M.enabledModels=d.enabled_models||[];
       M.active=M.items.find(i=>i.active)||null; M.manualModel=d.manual_model||null;
-      if(M.items.length) paintModels();
+      if(M.items.length){ paintModels(); paintEnabledBar(); }
     }
   }catch(e){}
 }
@@ -4834,8 +4876,12 @@ function reqRowsHTML(items){
   for(const x of items){
     const st=x.status==="success"?"ok":(x.status==="error"?"err":"warn");
     const charge=x.actual_credit==null?"扣费未知":("扣费 "+num(x.actual_credit)+" 积分");
+    // R2.61：日志行加 low/high 档位角标，区分这条请求走的是哪个对外档位
+    const tier=(String(x.public_model||"").toLowerCase()==="high")
+      ?'<span class="pill tier-high" title="high · 高质量档">HIGH</span>'
+      :'<span class="pill tier-low" title="low · 低成本档">LOW</span>';
     h+=`<div class="row"><div class="rmain">
-      <div class="rtitle"><span class="dotst ${st}"></span>${esc(x.model_name||"—")}${
+      <div class="rtitle"><span class="dotst ${st}"></span>${tier}${esc(x.model_name||"—")}${
         x.account_label?`${platBadge(x.platform)}<span class="pill plain">${esc(dispLabel(x.account_label))}</span>`:""}</div>
       <div class="rsub">${fmtShort(x.created_at)} · Token 估 ${esc(x.token_estimate)} · ${esc(charge)}</div>
       ${x.error?`<div class="rsub wrap" style="color:var(--err)">${esc(errText(x.error).slice(0,140))}</div>`:""}
@@ -5916,9 +5962,10 @@ async function liveRefresh(){
         M.items=d.items||[]; M.activeAcc=d.active_account||null;
         M.blocked=d.blocked||null;
         M.recentSchedule=d.recent_schedule||null;
+        M.enabledModels=d.enabled_models||[];
         M.manualModel=d.manual_model||null;
         M.active=M.items.find(x=>x.active)||null;
-        paintModels();
+        paintModels(); paintEnabledBar();
       }
       if(M.mode!=="high"){
         try{ await loadForecast(true); }catch{}   // 免费池强制拉新（含新扫码账号）

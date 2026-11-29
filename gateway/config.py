@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path
 
 # 项目根 = 本文件(gateway/config.py)的上两级
@@ -21,8 +20,6 @@ def _env_path(name: str, default: str) -> Path:
 
 class Settings:
     """运行时配置。所有值在实例化时从环境读取一次。"""
-
-    _GPT5_ALIAS_RE = re.compile(r"^gpt[-_]?5(?:\.\d+)?$", re.IGNORECASE)
 
     def __init__(self) -> None:
         # 监听：默认只回环，符合安全红线；服务器部署改环境变量 + HTTPS 反代
@@ -104,18 +101,13 @@ class Settings:
         _cw = os.environ.get("GATEWAY_CONTEXT_WINDOW", "").strip()
         self.context_window = int(_cw) if _cw else None
 
+    # R2.67：网关对外只有 low/high 两档，不兼容 gpt-5.x 等旧名（一律 404）。
+    # canonical_model 只做去空白，是否合法交给 mode_of 判定。
     def canonical_model(self, model_name: str | None) -> str | None:
-        """把客户端模型名归一到已发布的对外模型名；未知名原样返回（由 mode_of 判 404）。
-
-        有些客户端（如 bot 创建流程）会自己填 `gpt-5` / `gpt-5.4` 这类具体版本名，
-        它们并不在网关对外发布的两个模型名里。这类统一归一到 low，别直接 404。
-        """
+        """去掉模型名两端空白；不认识的名字原样返回（由 mode_of 判 404）。"""
         if not model_name:
             return model_name
-        name = model_name.strip()
-        if self._GPT5_ALIAS_RE.match(name):
-            return self.low_model
-        return name
+        return model_name.strip()
 
     def mode_of(self, model_name: str | None) -> str:
         """把客户端传来的对外模型名归一到模式；未知名返回空串（调用方按 404 处理）。"""

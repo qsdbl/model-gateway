@@ -1523,7 +1523,8 @@ class Store:
         with self._lock:
             rows = self._conn.execute(
                 """SELECT created_at, model_name, status, latency_ms, token_estimate,
-                          actual_credit, stream, public_model, platform, account_label
+                          actual_credit, stream, public_model, platform, account_label,
+                          choose_reason
                    FROM requests
                    WHERE """ + acct_sql +
                 "date(created_at,'unixepoch','localtime')=?\n"

@@ -825,6 +825,7 @@ async def api_usage_hour(request: Request) -> dict:
                 "public_model": r["public_model"],
                 "platform": r["platform"],
                 "account": r["account_label"],
+                "reason": r["choose_reason"],   # R2.73：小时明细行的亲和角标
             }
             for r in rows
         ],

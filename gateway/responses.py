@@ -372,11 +372,13 @@ async def responses_endpoint(request: Request) -> Any:
                 )
             except Exception:
                 pass
-        # R2.65：成功后把会话绑到本次账号，下次同会话优先仍走它（保 prompt cache）。
+        # R2.72：成功后把会话绑到本次 (账号, 模型) 组合——只锁账号会让模型被
+        # 轮转重新挑走、KV cache 反复作废。换号/换模型成功后会话跟到新组合。
         if status == "success" and chosen_ctx.get("account"):
             try:
                 from . import affinity as _aff
-                _aff.bind(aff_key, chosen_ctx["account"])
+                _aff.bind(aff_key, chosen_ctx["account"],
+                          chosen_ctx.get("model_name"))
             except Exception:
                 pass
         store.finalize_request(
@@ -431,7 +433,7 @@ async def responses_endpoint(request: Request) -> Any:
     # R2.22：路由一确定就回填到 pending 记录，进行中的明细行也显示真实模型名。
     store.attach_route(req_id, **fields)
     chosen_ctx.update(account=chosen.account_label, platform=chosen.platform,
-                      balance=chosen.balance)
+                      balance=chosen.balance, model_name=chosen.model_name)
     # R2.52 提醒（low）：与 chat 端点一致——只有免费池 free_pairs==0 才发。
     # 单次免费模型超时回落付费不算（免费池仍有账号，不该打扰）。
     if _mode == "low" and chosen.est_cost is not None and chosen.est_cost > 0:

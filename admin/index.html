@@ -837,6 +837,21 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
 .swaff-skip{background:#FEF3C7;color:#854F0B}
 .swaff-fallback{background:#F3F4F6;color:#4B5563}
 .swaffix{color:#0F6E56;font-size:11px}
+/* R2.73：亲和角标（命中/未用/切走）——各日志行一眼看当前会话是否还走亲和。
+   依据 Apple HIG Icons：内联单色 SVG（currentColor），不用 emoji（会渲染成彩色）。
+   色阶语义：命中绿、未用琥珀、切走灰。用 CSS 变量随主题；手机端压成 16px 图标方块，
+   文字进 title 长按可见，和 tier 角标同一套窄屏策略（省 30~40px 给账号/模型名）。 */
+.afftag{display:inline-flex;align-items:center;gap:3px;flex:0 0 auto;padding:1px 6px;
+  border-radius:999px;font-size:11px;line-height:14px;font-weight:600;white-space:nowrap;
+  vertical-align:middle;margin-right:4px}
+.afftag svg{width:12px;height:12px;flex:0 0 12px}
+.afftag.hit{color:var(--ok);background:color-mix(in srgb,var(--ok) 14%,transparent)}
+.afftag.skip{color:var(--warn);background:color-mix(in srgb,var(--warn) 14%,transparent)}
+.afftag.fallback{color:var(--label-2);background:var(--fill)}
+@media (max-width:480px){
+  .afftag{width:16px;height:16px;padding:0;justify-content:center;border-radius:4px;overflow:hidden}
+  .afftag .afftxt{display:none}
+}
 /* 调度切换图表控件行：播放按钮 + 段计数 + 当前段说明 */
 .sw-controls{display:flex;align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap}
 .sw-controls .btn{font-size:12px;line-height:16px;padding:4px 10px}
@@ -1190,6 +1205,17 @@ const SVG_CHECK='<svg viewBox="0 0 16 16" width="13" height="13" fill="none" '
   +'stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">'
   +'<rect x="1.8" y="3.6" width="12.4" height="8.8" rx="2"/>'
   +'<path d="M2.4 5 8 9l5.6-4"/></svg>';
+/* R2.73：会话亲和角标图标（Apple HIG Icons 16 网格、1.6 线宽、currentColor 单色）。
+   链环=会话粘连（affinity/sticky session 的通用隐喻）；命中=闭合，切走=断开。 */
+const SVG_AFF_ON='<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" '
+  +'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+  +'<path d="M6.5 9.5 9.5 6.5"/><path d="M7.8 4.6 9.3 3.1a2.6 2.6 0 0 1 3.7 3.7l-1.5 1.5"/>'
+  +'<path d="M8.2 11.4 6.7 12.9a2.6 2.6 0 0 1-3.7-3.7l1.5-1.5"/></svg>';
+const SVG_AFF_OFF='<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" '
+  +'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+  +'<path d="M4.5 6.2 3.1 7.6a2.6 2.6 0 0 0 3.7 3.7l1.4-1.4"/>'
+  +'<path d="M11.5 9.8l1.4-1.4a2.6 2.6 0 0 0-3.7-3.7L7.8 6.1"/>'
+  +'<path d="M2.5 2.5l11 11"/></svg>';
 
 /* 单位与钱的写法统一：credits_workbuddy → 积分，避免 "1265.65000006 credits_workbuddy" */
 const UNIT={credits_workbuddy:"积分",credits_wb:"积分",credits_qoder:"积分",mock_credits:"积分"};
@@ -2601,7 +2627,7 @@ function hourBody(label,d,hour,isLatest,afterHead){
     return `<div class="hitem" data-st="${esc(st)}"><i class="sdot"></i>
       <span class="t">${hhmm(it.at)}</span>
       <span class="meta">${badge}${acct?`<span class="acct">${esc(acct)}</span>`:""}
-        <span class="m" title="${esc(model||"")}">${esc(model?modelDisp(model):"—")}</span>${tier}</span>
+        <span class="m" title="${esc(model||"")}">${esc(model?modelDisp(model):"—")}</span>${tier}${affTag(it.reason)}</span>
       <span class="n">${
         /* R2.53：每条明细显示本次实际扣费积分——用户要追踪「哪次任务消耗了
            六七百积分」。actual_credit 为 null（上游没回传）不显示，0（免费）
@@ -4707,6 +4733,21 @@ function swPlatTag(s){
   return p==="workbuddy"?"WB ":(p==="qoder"?"QD ":"");
 }
 function swLabel(s){ return swPlatTag(s)+swName(s); }
+/* R2.73：从 reason 文本解析亲和状态，生成省空间的角标（各日志行通用）。
+   三态：命中=闭合链环+「亲和」；未用（被置顶盖过）=琥珀+「未用」；
+   切走（失败/冷却/额度用完回退）=断开链环+「切走」。无亲和信息返回 ""（不占地方）。
+   手机端 CSS 把文字藏起来只留 16px 图标，全称进 title 供长按。 */
+function affTag(reason){
+  const t=String(reason||"");
+  if(!/本?会话亲和/.test(t)) return "";
+  let cls="fallback",txt="切走",full="亲和未命中：已切到其他账号/模型",ico=SVG_AFF_OFF;
+  if(/本?会话亲和[：:]?命中/.test(t)){
+    cls="hit";txt="亲和";full="本会话亲和命中：固定走同一账号+模型，缓存有效";ico=SVG_AFF_ON;
+  }else if(/本?会话亲和[：:]?未用/.test(t)){
+    cls="skip";txt="未用";full="会话亲和被手动置顶盖过（置顶优先）";ico=SVG_AFF_OFF;
+  }
+  return `<span class="afftag ${cls}" title="${esc(full)}">${ico}<span class="afftxt">${txt}</span></span>`;
+}
 /* R2.66：把调度 reason 里的「会话亲和」段渲染成带颜色的 chip + 解释文案。
    reason 是后端落库的纯文本、用「→」分段；命中=绿、未用=琥珀、回退=灰。
    兼容旧日志的「会话亲和」与新文案「本会话亲和」。关键：desc 必须把三态前缀
@@ -4853,7 +4894,7 @@ function swDetailRowsHTML(segs){
     const tier=(String(s.public_mode||"").toLowerCase()==="high")
       ?'<span class="pill tier-high" title="high · 高质量档">HIGH</span>'
       :'<span class="pill tier-low" title="low · 低成本档">LOW</span>';
-    return `<div class="swrow"><div class="swmain"><div class="swtitle">${src} <b>${esc(swLabel(s))}</b> ${tier}<span class="swtier t-${swInFreePool(s)?"free":"paid"}">${swPoolText(s)}</span></div>
+    return `<div class="swrow"><div class="swmain"><div class="swtitle">${src} <b>${esc(swLabel(s))}</b> ${tier}${affTag(s.reason)}<span class="swtier t-${swInFreePool(s)?"free":"paid"}">${swPoolText(s)}</span></div>
       <div class="swsub">${fmtShort(s.first_at)} · ${s.requests} 次${bad}${s.credit!=null&&s.credit>0?(" · 扣 "+num(s.credit)+" 积分"):""}${swSwitchHint(s)}</div>
       <div class="swreason">${fmtReasonHTML(reason)}</div></div></div>`;
   }).join("");
@@ -5269,7 +5310,7 @@ function reqRowsHTML(items){
       ?'<span class="pill tier-high" title="high · 高质量档">HIGH</span>'
       :'<span class="pill tier-low" title="low · 低成本档">LOW</span>';
     h+=`<div class="row"><div class="rmain">
-      <div class="rtitle"><span class="dotst ${st}"></span>${tier}${esc(x.model_name?modelDisp(x.model_name):"—")}${
+      <div class="rtitle"><span class="dotst ${st}"></span>${tier}${affTag(x.choose_reason)}${esc(x.model_name?modelDisp(x.model_name):"—")}${
         x.account_label?`${platBadge(x.platform)}<span class="pill plain">${esc(dispLabel(x.account_label))}</span>`:""}</div>
       <div class="rsub">${fmtShort(x.created_at)} · Token 估 ${esc(x.token_estimate)} · ${esc(charge)}</div>
       ${x.error?`<div class="rsub wrap" style="color:var(--err)">${esc(errText(x.error).slice(0,140))}</div>`:""}

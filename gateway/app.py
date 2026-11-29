@@ -413,20 +413,24 @@ def build_plan(
     # R2.51：low / high 各自独立的置顶模型。新键优先；没写新键时回退旧
     # manual_model（兼容老配置，避免升级后已置顶的模型失效）。
     manual = _manual_model_for(cfg, _mode)
-    # R2.65：账号亲和默认开启。会话键由请求入口写进 contextvar，这里取绑定的账号
-    # 传给调度器做同成本 tie-break；取不到（匿名/关开关）就 None，走原轮转。
+    # R2.72：会话亲和默认开启，锁 (账号, 模型) 组合——换模型 = 换权重 = 缓存作废。
+    # 会话键由请求入口写进 contextvar，这里取绑定的组合传给调度器置顶；
+    # 取不到（匿名/关开关）就 None，走原轮转。affinity_label 保留兼容旧调用。
+    aff_pair = None
     aff_label = None
     if cfg.get("session_affinity", True):
         try:
             from . import affinity as _aff
-            aff_label = _aff.affinity_account()
+            aff_pair = _aff.affinity_pair()
+            if aff_pair is None:
+                aff_label = _aff.affinity_account()
         except Exception:
             pass
     # R1：mode 决定用哪套 profile（low=免费优先自动；high=指定强模型优先级）。
     return SCHED.build_plan(
         need_tools=need_tools, need_image=need_image, need_context=need_context,
         manual_model=manual, est_tokens=est_tokens,
-        mode=_mode, affinity_label=aff_label,
+        mode=_mode, affinity_label=aff_label, affinity_pair=aff_pair,
     )
 
 @asynccontextmanager
@@ -742,12 +746,13 @@ async def chat_completions(request: Request) -> Any:
                              latency_ms / 1000.0)
             except Exception:
                 pass
-            # R2.65：成功后把会话绑到本次账号，下次同会话优先仍走它（保 prompt cache）。
-            # 用局部变量 aff_key（异步生成器可能在不同 context 里跑，不依赖 contextvar）。
-            # 换号重试成功的会话会自然跟到新账号，不会每次先撞坏账号。
+            # R2.72：成功后把会话绑到本次 (账号, 模型) 组合——只锁账号会让模型被
+            # 轮转重新挑走、KV cache 反复作废。用局部变量 aff_key（异步生成器可能在
+            # 不同 context 里跑，不依赖 contextvar）。换号/换模型成功后会话跟到新组合。
             try:
                 from . import affinity as _aff
-                _aff.bind(aff_key, route_fields["account_label"])
+                _aff.bind(aff_key, route_fields["account_label"],
+                          route_fields["model_name"])
             except Exception:
                 pass
             try:

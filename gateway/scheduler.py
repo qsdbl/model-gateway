@@ -486,6 +486,7 @@ def build_plan(
     est_tokens: int = 0,
     mode: str = "low",
     affinity_label: str | None = None,
+    affinity_pair: tuple[str, str] | None = None,
 ) -> Plan:
     """构造一个有序的候选计划。
 
@@ -690,12 +691,23 @@ def build_plan(
     for mid in {c.model_name for c in pool2}:
         rotations.update({f"{mid}|{k}": v for k, v in store.rotation_counts(mid).items()})
 
-    # R2.65：账号亲和。只在主排序键（模型/平台/免费档/成本）相同的候选之间把
-    # 会话绑定的账号提到前面——绝不跨档位、绝不破坏置顶/免费优先。
-    # 亲和账号已不在候选池（冷却/余额不足/停用）时这里自然不命中，自动回退别的号。
-    # R2.66：note 移到排序后再写——旧版只要有亲和账号在池里就写「会话亲和：X」，
-    # 用户看不出它到底有没有真用上。排序后按 top 是否=亲和账号精确说明。
-    aff = affinity_label if affinity_label else None
+    # R2.72：会话亲和锁 **(账号, 模型)** 组合——换模型会让 KV cache 全部作废。
+    # 亲和组合放在 model_rank（手动置顶）之后的最高 tie-break：
+    #   手动置顶/手动禁用 > 亲和组合 > 免费档/成本/平台/轮转。
+    # 手动置顶压过亲和（用户拍板：置顶时亲和失效），禁用组合本就不在池里；
+    # 其余情况锁定组合稳定排第一，成本翻转也不切（真免费模型本就不会翻转）。
+    # 亲和组合已不在候选池（冷却/额度用完/余额不足/停用/禁用）时自然回退。
+    # affinity_label 仅作旧调用方兼容（只锁账号）；主链路 app.build_plan 传 affinity_pair。
+    aff_pair = affinity_pair or None
+    aff_label = affinity_label or None
+
+    def _aff_hit(c: Candidate) -> bool:
+        if aff_pair:
+            return (c.account_label == aff_pair[0]
+                    and _same_model(c.model_name, aff_pair[1]))
+        if aff_label:
+            return c.account_label == aff_label
+        return False
 
     order_idx = {m: i for i, m in enumerate(model_order)}
     # P44：平台优先级。Qoder 积分和 WorkBuddy 积分不是同一种货币，**不互比**。
@@ -722,48 +734,53 @@ def build_plan(
             # 不按成本排——high 是「指定能力强模型」，便宜不该盖过用户指定的优先级。
             return (
                 model_rank,
-                # R2.65：同模型内会话亲和账号优先（不可用则本就不在池里）。
-                0 if aff and c.account_label == aff else 1,
+                # R2.72：亲和组合锁在 model_rank 之后的最高位（置顶/禁用之后）。
+                0 if _aff_hit(c) else 1,
                 rotations.get(f"{c.model_name}|{c.account_label}", 0),
                 p_order.get(c.platform, 9999),
                 c.account_label,
             )
-        # low：沿用 auto 排序（免费档 → 预计扣费 → 平台 → 轮转 → 账号名）。
+        # low：R2.72 亲和组合压过平台/免费档/成本/轮转——锁住的 (账号,模型)
+        # 稳定第一，成本翻转也不切；真免费模型本就不会翻转。顺序：
+        # 置顶/禁用 > 亲和组合 > 平台 > 免费档 > 慢降权 > 成本 > 轮转 > 账号名。
         return (
             model_rank,
-            p_order.get(c.platform, 9999),   # 平台优先（积分单位不同，不互比）
+            0 if _aff_hit(c) else 1,        # R2.72：整个组合置顶（置顶模型除外）
+            p_order.get(c.platform, 9999),  # 平台优先（积分单位不同，不互比）
             _tier(c),                        # 本次免费 > 已知价 > 未知价
             # R2.17：同档位内把近期慢候选往后放；绝不跨档位切付费。
             1 if _latency.is_slow(c.model_name, c.account_label, slow_threshold) else 0,
             _cost_key(c),                    # 本次预计扣费升序
-            # R2.65：成本完全相同才看亲和（同档位、同成本的不同账号）。
-            0 if aff and c.account_label == aff else 1,
+            0 if aff_label and c.account_label == aff_label else 1,  # 旧兼容：仅账号
             rotations.get(f"{c.model_name}|{c.account_label}", 0),  # 轮转摊平
             c.account_label,
         )
 
     ordered = sorted(pool2, key=sort_key)
 
-    # R2.66：亲和说明放在排序后，精确告诉用户「本会话用上没」——之前只看得到
-    # 「会话亲和：X」却并不知道最终走没走 X，仍切号切模型时一头雾水。
-    # 关键语义：亲和是**会话级**的（一个会话一个账号），不是全局单线。切换段视图
-    # 按「账号+模型」折叠，多个会话交错出现会被拼成「← A → B」，看着像切号，
-    # 其实是不同会话各自命中自己的亲和账号。日志必须点明「本会话」才不误导。
+    # R2.72：亲和说明放在排序后，精确告诉用户「本会话用上没」。
+    # 亲和锁定的是 **(账号, 模型)** 组合（换模型 = 换权重 = 缓存作废），不是单账号。
     # 三种情况：
-    #   1) top 就是亲和账号          → 命中（本会话固定到该账号）
-    #   2) 亲和账号在池里但没排第一  → 被置顶/免费档/平台顺序压过，高优先级规则赢
-    #   3) 亲和账号不在池里          → 冷却/余额不足/停用，已回退别的账号
-    if aff:
-        aff_in_pool = any(c.account_label == aff for c in pool2)
-        aff_is_top = bool(ordered and ordered[0].account_label == aff)
-        if aff_is_top:
-            notes.append("本会话亲和：命中，" + _plain_account(aff) + " 已固定")
-        elif aff_in_pool:
-            notes.append("本会话亲和：未用，" + _plain_account(aff)
-                         + " 被更高优先级规则（置顶/免费档/平台顺序）盖过")
+    #   1) top 就是亲和组合          → 命中（本会话固定到该账号+模型）
+    #   2) 亲和组合在池里但没排第一  → 被手动置顶盖过（用户显式指定，亲和失效）
+    #   3) 亲和组合不在池里          → 失败/冷却/额度用完/余额不足/停用/被禁，已回退
+    # 注意「切模型/切账号」只会发生在情况 3——即组合确实不可用，不是主动因成本换。
+    if aff_pair or aff_label:
+        aff_in_pool = any(_aff_hit(c) for c in pool2)
+        aff_is_top = bool(ordered and _aff_hit(ordered[0]))
+        if aff_pair:
+            from .display import display_model
+            aff_desc = (display_model(aff_pair[1]) + "@" + _plain_account(aff_pair[0]))
         else:
-            notes.append("本会话亲和：回退，" + _plain_account(aff)
-                         + " 当前不可用（冷却/余额不足/停用），改走其他账号")
+            aff_desc = _plain_account(aff_label)
+        if aff_is_top:
+            notes.append("本会话亲和：命中，" + aff_desc + " 已固定")
+        elif aff_in_pool:
+            notes.append("本会话亲和：未用，" + aff_desc
+                         + " 被手动置顶盖过（置顶优先，亲和失效）")
+        else:
+            notes.append("本会话亲和：回退，" + aff_desc
+                         + " 当前不可用（失败/冷却/额度用完/余额不足/停用/禁用），改走其他组合")
 
     reason = " → ".join(notes) if notes else ("high 按模型优先级" if is_high else "auto")
     if ordered:

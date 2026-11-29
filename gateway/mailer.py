@@ -50,6 +50,7 @@ def _smtp_cfg() -> dict:
     cfg["from"] = cfg["from"] or cfg["user"]
     return cfg
 
+
 # 常见邮箱的「用哪个账号发」提示：只在出错时给人看，不含任何密码
 HINTS = {
     "qq.com": "QQ 邮箱要用「授权码」而不是登录密码，且需在设置里开启 SMTP 服务。",
@@ -141,7 +142,7 @@ def _esc(value: str) -> str:
     )
 
 
-# ── 版式：统一卡片样式（header 渐变 + 卡片 + 明细行 + 尾注，全 inline style）──
+# ── 版式：整段照抄签到日报 /opt/qoder-signin/daily_report.py::build_email_html ──
 # 为什么这次是「抄」而不是「照着做」：之前两版都是我自己另起一套（table 布局、
 # 灰底页、kicker 小标签），在真实收件箱里和签到日报并排一看就不一样。既然那封
 # 用户天天看、认可，就把它那 6 个数值级别的东西原样搬过来：
@@ -188,6 +189,8 @@ def card_html(
     `section_title` 可改明细区标题（通知邮件传「本次概况」之类更贴切的名字）。
     `rows_style="table"` 时每行走「平台 chip + 名字 + 右侧徽章 + 下方指标」的富行
     （与签到日报逐像素同款），此时 rows 每项为 (chip, name, badge, badge_fg, badge_bg, metrics)；
+    可选第 7 位 `style_hint`（字符串）：`"sub"` = 从属行（缩进、更小上下边距、弱化 chip），
+    用于「账号下的模型明细」这类层级行。老调用只有 6 位，零影响。
     默认 "kv" 是原来的灰标签 + 正文，老邮件零影响。
     """
     if rows_style == "table":
@@ -195,20 +198,36 @@ def card_html(
         # 下行「｜」分隔的指标。样式常量与 daily_report.render_rows 一致。
         detail = ""
         for row in rows:
-            chip, name, badge_txt, b_fg, b_bg, metrics = row
-            chip_bg, chip_fg = ("#E6F1FB", "#185FA5") if chip == "WorkBuddy" else ("#EEEDFE", "#534AB7")
+            chip, name, badge_txt, b_fg, b_bg, metrics = row[:6]
+            # R2.66：第 7 位 style_hint="sub" → 从属行（账号下的模型）：
+            # 缩进 14px、上下边距从 14px 收到 7px、chip 弱化、字号略小，
+            # 让「账号」和「模型」在视觉上分出层级，不再一眼看过去全是同样的行。
+            is_sub = len(row) > 6 and row[6] == "sub"
+            if is_sub:
+                chip_bg, chip_fg = ("#F3F4F6", "#6B7280")
+                pad_v, name_size, name_color = "7px", "13px", "#374151"
+                indent = "padding-left:14px;"
+            else:
+                chip_bg, chip_fg = ("#E6F1FB", "#185FA5") if chip == "WorkBuddy" else ("#EEEDFE", "#534AB7")
+                pad_v, name_size, name_color = "14px", "14px", "#111827"
+                indent = ""
+            metrics_html = (
+                f'<div style="font-size:12px;color:#6b7280;margin-top:6px;line-height:1.7;">'
+                f'{_esc(metrics)}</div>' if metrics else ""
+            )
             detail += (
-                '<div style="padding:14px 0;border-bottom:1px solid #f3f4f6;">'
+                f'<div style="padding:{pad_v} 0;border-bottom:1px solid #f3f4f6;{indent}">'
                 '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">'
                 '<div style="min-width:0;">'
                 f'<span style="display:inline-block;padding:1px 8px;border-radius:4px;font-size:11px;'
                 f'font-weight:600;background:{chip_bg};color:{chip_fg};margin-right:6px;">{_esc(chip)}</span>'
-                f'<span style="font-size:14px;font-weight:600;color:#111827;word-break:break-all;">{_esc(name)}</span>'
+                f'<span style="font-size:{name_size};font-weight:{"500" if is_sub else "600"};'
+                f'color:{name_color};word-break:break-all;">{_esc(name)}</span>'
                 '</div>'
                 f'<span style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;'
                 f'font-weight:600;background:{b_bg};color:{b_fg};white-space:nowrap;">{_esc(badge_txt)}</span>'
                 '</div>'
-                f'<div style="font-size:12px;color:#6b7280;margin-top:6px;line-height:1.7;">{_esc(metrics)}</div>'
+                + metrics_html +
                 '</div>'
             )
     else:

@@ -282,14 +282,18 @@ def _is_long_cooldown(reason: str, until_at: float, now: float | None = None) ->
     """是否「长期额度耗尽」冷却（区别于临时超时/连接重置）。
 
     R2.50：免费池容量分母的基准池（`ignore_cooldowns=True`）要忽略**临时**
-    冷却（超时/连接重置，通常 5 分钟），才算得出「池子本来有几个账号」；
-    但 429 code 6004 是当天额度真的用完到次日，这账号今天确实不能再提供
-    免费模型——把它算进基准容量会把「2/2 满格」错误显示成「2/3」。
-    冷却超过 6 小时也一并视为长期（上游带重置时刻的那种）。
+    冷却（超时/连接重置，通常 5 分钟），才算得出「池子本来有几个账号」。
+    R2.68：429 code 6004（免费额度用完到次日）不再视为长期冷却——用户明确
+    分母应等于「账号总数」（一个账号额度用完，页面要显示 7/8 而不是 7/7，
+    这样一眼看出「8 个账号里有 1 个今天用完了」）。真实调度仍按冷却剔除该
+    账号（ignore_cooldowns=False 时无条件剔除），只是容量基准把它算进去。
+    后台「临时禁用」和冷却超过 6 小时（上游带重置时刻）仍按长期算、不进分母。
     """
     now = time.time() if now is None else now
+    # R2.68：6004 额度用完放行进基准池（分母=账号总数）；真实调度不受影响。
+    # 保留 6004 字串识别只是不再当「长期」，见上方 docstring。
     if "6004" in (reason or ""):
-        return True
+        return False
     # R2.60：后台「临时禁用」是用户主动的决定，不是暂态失败，一律按长期算。
     if _is_temp_disabled(reason):
         return True
@@ -740,23 +744,26 @@ def build_plan(
 
     ordered = sorted(pool2, key=sort_key)
 
-    # R2.66：亲和说明放在排序后，精确告诉用户「用上没」——之前只看得到
+    # R2.66：亲和说明放在排序后，精确告诉用户「本会话用上没」——之前只看得到
     # 「会话亲和：X」却并不知道最终走没走 X，仍切号切模型时一头雾水。
+    # 关键语义：亲和是**会话级**的（一个会话一个账号），不是全局单线。切换段视图
+    # 按「账号+模型」折叠，多个会话交错出现会被拼成「← A → B」，看着像切号，
+    # 其实是不同会话各自命中自己的亲和账号。日志必须点明「本会话」才不误导。
     # 三种情况：
-    #   1) top 就是亲和账号          → 命中（确实固定到该账号）
+    #   1) top 就是亲和账号          → 命中（本会话固定到该账号）
     #   2) 亲和账号在池里但没排第一  → 被置顶/免费档/平台顺序压过，高优先级规则赢
     #   3) 亲和账号不在池里          → 冷却/余额不足/停用，已回退别的账号
     if aff:
         aff_in_pool = any(c.account_label == aff for c in pool2)
         aff_is_top = bool(ordered and ordered[0].account_label == aff)
         if aff_is_top:
-            notes.append("会话亲和：命中，" + _plain_account(aff) + " 已固定")
+            notes.append("本会话亲和：命中，" + _plain_account(aff) + " 已固定")
         elif aff_in_pool:
-            notes.append("会话亲和：未用，" + _plain_account(aff)
+            notes.append("本会话亲和：未用，" + _plain_account(aff)
                          + " 被更高优先级规则（置顶/免费档/平台顺序）盖过")
         else:
-            notes.append("会话亲和：回退，" + _plain_account(aff)
-                         + " 当前不可用（冷却/余额不足/停用）")
+            notes.append("本会话亲和：回退，" + _plain_account(aff)
+                         + " 当前不可用（冷却/余额不足/停用），改走其他账号")
 
     reason = " → ".join(notes) if notes else ("high 按模型优先级" if is_high else "auto")
     if ordered:

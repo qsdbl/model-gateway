@@ -529,15 +529,15 @@ def _credit_rows(by_platform: dict[str, float], limit: float | None = None,
                 rows.append(("账号", name, a_badge,
                              "#185FA5", "#E6F1FB",
                              f"本账号今日 {len(mods)} 个模型有真实扣费"))
+                # R2.66 修正：模型行是账号行的从属行（第 7 位 "sub"）——缩进、
+                # 边距收紧、chip 弱化；模型已缩进在账号下，不再重复写「属于谁」。
                 for m in mods[:_MAX_MAIL_MODELS]:
                     rows.append(("模型", display_model(m.get("name")),
                                  _fmt_credit(m.get("credit", 0)) + " 积分",
-                                 "#6B7280", "#F3F4F6",
-                                 " · 属于 " + name))
+                                 "#6B7280", "#F3F4F6", "", "sub"))
                 if len(mods) > _MAX_MAIL_MODELS:
                     rows.append(("模型", f"另 {len(mods) - _MAX_MAIL_MODELS} 个模型",
-                                 "—", "#9CA3AF", "#F3F4F6",
-                                 "本账号其余真实扣费模型，未逐项展开"))
+                                 "—", "#9CA3AF", "#F3F4F6", "", "sub"))
     return rows
 
 

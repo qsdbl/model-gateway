@@ -721,9 +721,10 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
   /* R2.67：积分/token 标签较宽（如 277.17），相邻高柱会糊成一团——加不透明
      背景让后来者盖住前者，且给圆角内边距与折线标签 .hlinepk 同款。 */
   background:var(--surface);padding:0 3px;border-radius:3px}
-/* R2.67：交错 —— 相邻两根被标注的柱，标签上下错开一行，避免水平重叠。
-   奇数序号上移 11px；.hbars 顶部留白同步从 22px 加到 34px 容纳上移的标签。 */
-.hbarpk.stagger{transform:translateX(-50%) translateY(-11px)}
+/* R2.68：交错 —— 标注柱按序号奇偶上下错开，避免水平重叠。
+   偶数序号上移 20px（原 11px 间距不够，相邻高柱标签仍糊在一起）；
+   .hbars 顶部留白同步从 34px 加到 46px 容纳上移的标签。 */
+.hbarpk.stagger{transform:translateX(-50%) translateY(-20px)}
 .hlinepk{position:absolute;transform:translate(-50%,-125%);white-space:nowrap;pointer-events:none;
   font-size:11px;line-height:14px;font-weight:700;color:var(--accent);
   padding:0 3px;border-radius:3px;background:var(--surface)}
@@ -737,8 +738,8 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
 .hlinehit button:hover{background:color-mix(in srgb,var(--accent) 12%,transparent)}
 /* R2.23：折线选中态只保留淡底高亮；竖线已去掉（用户反馈中间那条竖线多余）。 */
 .hlinehit button[aria-pressed="true"]{background:color-mix(in srgb,var(--accent) 10%,transparent)}
-/* R2.67：顶部留白 22→34px，容纳交错上移的标签（.hbarpk.stagger 上移 11px）。 */
-.hbars{display:flex;align-items:flex-end;gap:2px;height:54px;margin-top:34px}
+/* R2.68：顶部留白 34→46px，容纳交错上移的标签（.hbarpk.stagger 上移 20px）。 */
+.hbars{display:flex;align-items:flex-end;gap:2px;height:54px;margin-top:46px}
 .hbars button{flex:1 1 0;min-width:0;height:100%;padding:0;border:0;background:none;cursor:pointer;
   display:flex;align-items:flex-end}
 /* R2.57：全部模式 stacked 柱必须上下堆叠（low 在下/high 在上）。
@@ -835,6 +836,7 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
 .swaff-hit{background:#E1F5EE;color:#0F6E56}
 .swaff-skip{background:#FEF3C7;color:#854F0B}
 .swaff-fallback{background:#F3F4F6;color:#4B5563}
+.swaffix{color:#0F6E56;font-size:11px}
 /* 调度切换图表控件行：播放按钮 + 段计数 + 当前段说明 */
 .sw-controls{display:flex;align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap}
 .sw-controls .btn{font-size:12px;line-height:16px;padding:4px 10px}
@@ -1920,8 +1922,12 @@ function modelRow(x){
   const right=x.active?'<span class="tick">✓</span>'
     :`<span class="pill ${g==="free"?"ok":(g==="high"?"err":"plain")}">${esc(priceText(x))}</span>`;
   const subHTML=sub.length?`<div class="rsub">${esc(sub.join(" · "))}</div>`:"";
+  /* R2.68：标题走全站唯一口径 modelDisp()——与账号 tab 的 Hunyuan-Turbos 同名。
+     旧版只读 x.display_name（模型 tab 的 /models 与账号 tab 的 /model-names 数据源
+     不同，某个源缺 display_name 时就露出原始 id，造成「一处 Hunyuan-Turbos、
+     一处 hunyuan-chat」）。modelDisp 优先 row.display_name、再退 MODEL_NAMES、最后 id。 */
   return `<div class="row tap${x.active?" active":""}" data-model="${esc(x.model_name)}">
-    <div class="rmain"><div class="rtitle">${esc(x.display_name||x.model_name)}${badges.join("")}</div>
+    <div class="rmain"><div class="rtitle">${esc(modelDisp(x.model_name,x))}${badges.join("")}</div>
       ${subHTML}</div>
     <div class="rright">${right}</div></div>`;
 }
@@ -1936,8 +1942,9 @@ function paintEnabledBar(){
     const active=M.active&&String(M.active.model_name).toLowerCase()===String(m.model_name).toLowerCase();
     const free=m.is_free_pool?'<span class="pill ok">免费</span>':"";
     const badge=platBadge(m.platform);
-    return `<button type="button" class="enchip${active?" active":""}" data-enmodel="${esc(m.model_name)}" title="点击置顶到 ${esc(m.display_name||m.model_name)}">`
-      +`<span class="enrank">#${m.rank}</span>${badge}<span class="enname">${esc(m.display_name||m.model_name)}</span>${free}${active?'<span class="tick">✓</span>':""}</button>`;
+    const enDisp=modelDisp(m.model_name,m);
+    return `<button type="button" class="enchip${active?" active":""}" data-enmodel="${esc(m.model_name)}" title="点击置顶到 ${esc(enDisp)}">`
+      +`<span class="enrank">#${m.rank}</span>${badge}<span class="enname">${esc(enDisp)}</span>${free}${active?'<span class="tick">✓</span>':""}</button>`;
   }).join("");
   bar.innerHTML=`<div class="group"><div class="ghead">路由页 HIGH 已启用模型 · ${M.enabledModels.length} 个（点击切换）</div><div class="card enbar">${rows}</div></div>`;
   bar.querySelectorAll("[data-enmodel]").forEach(el=>el.onclick=async()=>{
@@ -2049,8 +2056,8 @@ function paintModels(){
     const priceCls = inFreePool?"free":"info";
     h+=`<div class="group"><div class="ghead">当前选中 · 自动调度预览</div><div class="card">
       <div class="row active"><div class="rmain">
-        <div class="rtitle">${esc(a.display_name||a.model_name)}<span class="pill ${priceCls}">${esc(activePrice)}</span></div>
-        <div class="rsub">${esc(modelDisp(a.model_name))} · 对外名 ${esc(a.public_name||"")}${acc?(" · 账号 "+platBadge(acc.platform,dispLabel(acc.label))+" "+esc(dispLabel(acc.label))):""} · 调度预览</div>
+        <div class="rtitle">${esc(modelDisp(a.model_name,a))}<span class="pill ${priceCls}">${esc(activePrice)}</span></div>
+        <div class="rsub">对外名 ${esc(a.public_name||"")}${acc?(" · 账号 "+platBadge(acc.platform,dispLabel(acc.label))+" "+esc(dispLabel(acc.label))):""} · 调度预览</div>
         <div class="rsub" style="margin-top:4px;color:var(--label-3)">最近没有请求；这是短请求的调度预览，免费只认官方免费池，付费按倍率计。</div>
       </div><div class="rright"><span class="tick">✓</span></div></div>
     </div></div>`;
@@ -2103,10 +2110,10 @@ function paintModels(){
       ["倍率",priceText(x)],
       ["平台",x.platform==="qoder"?"Qoder":"WorkBuddy"],
       ["上下文",x.context_window?ctxText(x.context_window):"未知"],
-      ["影响",`仅 ${modeName} 的实际调用模型置顶为「${x.display_name||x.model_name}」（该模型不可用时自动回落，不锁死；${M.mode==="high"?"LOW":"HIGH"} 不受影响）`],
+      ["影响",`仅 ${modeName} 的实际调用模型置顶为「${modelDisp(x.model_name,x)}」（该模型不可用时自动回落，不锁死；${M.mode==="high"?"LOW":"HIGH"} 不受影响）`],
     ];
     const ok=await dialog({
-      title:x.display_name||x.model_name,
+      title:modelDisp(x.model_name,x),
       rows, confirmText:"切换", danger:g==="high",
       warn:g==="high"?"倍率 ≥1×，消耗快。":
            (g==="unpriced"?"未标价，切换后验证一次。":""),
@@ -2121,7 +2128,7 @@ async function switchModel(x){
     // 并顺手清掉 P15 旧锁——旧锁完全绕过自动调度，且调度页看不见也清不掉。
     const key=M.mode==="high"?"manual_model_high":"manual_model_low";
     await postJSON("schedule",{[key]:x.model_name, clear_legacy_lock:true});
-    toast("已置顶 "+(x.display_name||x.model_name)+"（仅 "+M.mode.toUpperCase()+" 生效，不可用时自动回落）");
+    toast("已置顶 "+modelDisp(x.model_name,x)+"（仅 "+M.mode.toUpperCase()+" 生效，不可用时自动回落）");
     await refreshChip();
     // 重绘带上账号/最近调度/不可用原因，否则「没有可用账号」卡片会消失。
     try{
@@ -2474,7 +2481,9 @@ function modelRows(d,mode,metric,label){
        显示名走全站唯一口径 modelDisp（Hy4），原始 id 只在 data/title 里。
        整行可点：弹出该模型按账号/按小时的消耗分布（data-breakdown 用真实 model_name）。 */
     const disp=modelDisp(m.name,m);
-    return `<div class="mdl tap" data-breakdown="${esc(m.name)}" data-label="${esc(label||"__all__")}" data-day="${esc(d.day||"")}" title="${esc(disp)}（${esc(m.name)}）· 查看消耗分布"><span class="nm">${esc(disp)}</span>${tier}<span class="mdl-spacer"></span>
+    /* R2.68：把当前指标带进弹窗——点「请求数」时外边显示 284，弹窗也按请求数画，
+       不再固定 token 显示 0。data-metric 是首取来源，US.metric 兜底。 */
+    return `<div class="mdl tap" data-breakdown="${esc(m.name)}" data-label="${esc(label||"__all__")}" data-day="${esc(d.day||"")}" data-metric="${esc(metric)}" title="${esc(disp)}（${esc(m.name)}）· 查看消耗分布"><span class="nm">${esc(disp)}</span>${tier}<span class="mdl-spacer"></span>
       <span class="ct">${txt}</span>
       <span class="bw"><i style="width:${pct}%"></i></span></div>`;
   }).join("");
@@ -2769,11 +2778,13 @@ function hoursHTML(label,d){
         inner=`<i style="height:${hgt}px"></i>`;
       }
       const tip=showBoth?`${h.hour}:00 · low ${met.fmt(mval(h,"low"))} / high ${met.fmt(mval(h,"high"))}`:`${h.hour}:00 · ${met.fmt(v)}`;
-      /* R2.67：相邻标注柱上下交错——若紧邻的前一根柱也被标注，本柱标签上移一行，
-         两标签一高一低不再水平糊住。孤立标注柱保持贴柱顶（不无谓上移）。 */
+      /* R2.68：标注柱按「标注序号」奇偶交错（第1根贴顶、第2根上移、第3根贴顶…）。
+         R2.67 旧逻辑只看「紧邻前一根是不是 peak」，连续三个 peak 时第2、3根会
+         一起上移、仍然重叠——这正是用户说「拉开机位还不够」的根因。改为按序号
+         奇偶，任意相邻两根标注柱必然一高一低；间距 11→20px 进一步拉开。 */
       const i=shownHourList.indexOf(h.hour);
-      const prevAlsoPeak=i>0 && peakOf(shownHourList[i-1]);
-      const staggerCls=(isPeak&&prevAlsoPeak)?" stagger":"";
+      const peakSeq=shownHourList.slice(0,i+1).filter(hr=>peakOf(hr)).length;
+      const staggerCls=(isPeak&&peakSeq%2===0)?" stagger":"";
       return `<button type="button" data-hour="${h.hour}" class="${h.errors?"haserr":""} ${showBoth?"stacked":""}"
         aria-pressed="${sel===h.hour}" aria-label="${h.hour} 点 ${met.fmt(v)}"
         title="${tip}">${inner}${
@@ -2914,7 +2925,7 @@ function mbClose(){
   try{ if(MB_CHART_HOUR){ MB_CHART_HOUR.dispose(); MB_CHART_HOUR=null; } }catch(e){}
   ov.classList.remove("show"); box.classList.remove("wide","mb-dialog"); box.innerHTML="";
 }
-async function modelBreakdownDialog(model,label,day){
+async function modelBreakdownDialog(model,label,day,mbMetric){
   const ov=document.getElementById("overlay"), box=document.getElementById("alert");
   box.className="alert wide mb-dialog";
   box.innerHTML=`<div class="head"><h2>${esc(modelDisp(model))} · 消耗分布</h2>
@@ -2939,7 +2950,11 @@ async function modelBreakdownDialog(model,label,day){
     return;
   }
   const th=swTheme();
-  const metric=(US.metric.get(label)||"credit");
+  /* R2.68：弹窗指标必须与主图同源。旧版这里默认 "credit"，而主图 hoursHTML
+     默认 "requests"——同一张卡片，外边按请求数（hy4flash 284），弹窗按积分/token
+     （显示 0），用户以为数据不一致。统一读 US.metric（默认 requests），并优先用
+     打开弹窗时从行 data-metric 带过来的当前指标。 */
+  const metric=mbMetric||US.metric.get(label)||"requests";
   const field=metric==="tokens"?"tokens":metric==="requests"?"requests":"credit";
   const mfmt=metric==="tokens"?tokText:metric==="requests"?(v=>String(Math.round(v))):creditText;
   const mname=metric==="tokens"?"Token":metric==="requests"?"请求数":"积分";
@@ -2950,6 +2965,11 @@ async function modelBreakdownDialog(model,label,day){
     <div class="mb-foot"><button type="button" class="btn secondary" id="mbCloseBtn">关闭</button></div>`;
   const cbtn=box.querySelector("#mbCloseBtn"); if(cbtn) cbtn.onclick=mbClose;
   const acc=d.by_account||[], hrs=d.by_hour||[];
+  /* R2.68：轴刻度用中文数量级——手机端 token 轴若显示 300000000 这种长数字，
+     相邻刻度会互相重叠。token 视图走 tokText（3 亿），积分保留两位、请求数整数；
+     同时限制 splitNumber=4 减少刻度个数，配合 format 彻底消除重叠。 */
+  const axisFmt=metric==="tokens"?tokText:metric==="credit"?(v=>Number(v).toFixed(2)):(v=>String(Math.round(v)));
+  const isNarrow=window.innerWidth<640;
   const acctEl=box.querySelector("#mbAcct"), hourEl=box.querySelector("#mbHour");
   if(window.echarts&&acctEl){
     MB_CHART_ACCT=echarts.init(acctEl,th.dark?"dark":null);
@@ -2962,7 +2982,7 @@ async function modelBreakdownDialog(model,label,day){
       grid:{left:8,right:28,top:12,bottom:20,containLabel:true},
       tooltip:{trigger:"axis",axisPointer:{type:"shadow"},
         formatter:p=>{const a=acc[p[0].dataIndex]||{};return esc(dispLabel(a.label||""))+"<br>"+mname+" "+mfmt(p[0].value)+(a.requests!=null?" · "+a.requests+" 次":"");}},
-      xAxis:{type:"value",axisLine:{lineStyle:{color:th.grid}},splitLine:{lineStyle:{color:th.grid}},axisLabel:{color:th.sub}},
+      xAxis:{type:"value",splitNumber:4,axisLine:{lineStyle:{color:th.grid}},splitLine:{lineStyle:{color:th.grid}},axisLabel:{color:th.sub,formatter:v=>axisFmt(v)}},
       yAxis:{type:"category",data:acc.map(a=>dispLabel(a.label)),
         axisLine:{lineStyle:{color:th.grid}},
         axisLabel:{color:th.sub,width:96,overflow:"truncate",
@@ -2982,8 +3002,8 @@ async function modelBreakdownDialog(model,label,day){
       tooltip:{trigger:"axis",axisPointer:{type:"shadow"},
         formatter:p=>p[0].axisValue+" 时<br>"+mname+" "+mfmt(p[0].value)},
       xAxis:{type:"category",data:h24.map((_,i)=>String(i).padStart(2,"0")),
-        axisLine:{lineStyle:{color:th.grid}},axisLabel:{color:th.sub,interval:3}},
-      yAxis:{type:"value",axisLine:{lineStyle:{color:th.grid}},splitLine:{lineStyle:{color:th.grid}},axisLabel:{color:th.sub}},
+        axisLine:{lineStyle:{color:th.grid}},axisLabel:{color:th.sub,interval:isNarrow?5:3}},
+      yAxis:{type:"value",splitNumber:4,axisLine:{lineStyle:{color:th.grid}},splitLine:{lineStyle:{color:th.grid}},axisLabel:{color:th.sub,formatter:v=>axisFmt(v)}},
       series:[{type:"bar",data:h24,itemStyle:{color:"#8944AB",borderRadius:[4,4,0,0]},barMaxWidth:16}],
     });
   }
@@ -3000,7 +3020,7 @@ function bindUsage(host,label,day){
     /* R2.65：点模型分布行 → 弹窗显示该模型按账号/按小时的消耗分布。 */
     const mr=e.target.closest("[data-breakdown]");
     if(mr){
-      await modelBreakdownDialog(mr.dataset.breakdown, mr.dataset.label||label, mr.dataset.day||day);
+      await modelBreakdownDialog(mr.dataset.breakdown, mr.dataset.label||label, mr.dataset.day||day, mr.dataset.metric);
       return;
     }
     const step=e.target.closest("[data-day-step]");
@@ -3057,7 +3077,8 @@ function bindUsage(host,label,day){
 /* P41：内部唯一键带平台前缀（qoder:<掩码>），显示时去掉——
    左侧平台标签已经能区分，页面上再带前缀反而看不懂。 */
 /* 显示名映射：底层 label（凭据文件名/DB 唯一键/快照 key）保持不变，
-   只在展示层把 CLI username 换回手机号掩码，和签到日报的 DISPLAY_NAME 同一套值。
+   只在展示层把 CLI username 换回旧日报里的手机号掩码，和签到系统
+   /opt/qoder-signin/daily_report.py 的 DISPLAY_NAME 同一套值。
    账号 tab / 切换历史 / 请求列表都走这个函数，口径统一。 */
 /* R1.2：账号显示名唯一口径 —— 与 gateway/display.py 的 DISPLAY_ALIAS 保持同一张表。
    内部标签必须显示成手机号掩码，不能原样露出（用户已三次指出）。
@@ -4678,20 +4699,39 @@ function swPlatTag(s){
 function swLabel(s){ return swPlatTag(s)+swName(s); }
 /* R2.66：把调度 reason 里的「会话亲和」段渲染成带颜色的 chip + 解释文案。
    reason 是后端落库的纯文本、用「→」分段；命中=绿、未用=琥珀、回退=灰。
-   用户据此一眼看出这次到底走没走亲和，以及为何仍可能切账号/切模型。 */
+   兼容旧日志的「会话亲和」与新文案「本会话亲和」。关键：desc 必须把三态前缀
+   一起剥掉，否则 chip「亲和命中」+desc「命中，X 已固定」会显示成「命中命中」。
+   亲和是会话级的，日志点明「本会话」——多会话交错时切换段视图看着像切号，
+   其实是各会话各自命中自己的亲和账号。 */
 function fmtReasonHTML(reason){
   const parts=String(reason||"").split("→");
   return parts.map(p=>{
     const t=p.trim();
-    if(t.startsWith("会话亲和")){
+    if(/^(本)?会话亲和/.test(t)){
       let cls="swaff-skip", tag="亲和未用";
-      if(t.includes("命中")){ cls="swaff-hit"; tag="亲和命中"; }
-      else if(t.includes("回退")){ cls="swaff-fallback"; tag="亲和回退"; }
-      const desc=t.replace(/^会话亲和[：:]?\s*/,"");
+      if(t.includes("命中")){ cls="swaff-hit"; tag="本会话亲和命中"; }
+      else if(t.includes("回退")){ cls="swaff-fallback"; tag="本会话亲和回退"; }
+      else if(t.includes("未用")){ cls="swaff-skip"; tag="本会话亲和未用"; }
+      // 剥掉「(本)会话亲和：」+ 三态前缀，只留账号与解释
+      const desc=t.replace(/^(本)?会话亲和[：:]?\s*(命中|未用|回退)[，,]?\s*/,"");
       return `<span class="swaff ${cls}" title="${esc(t)}">${tag}</span><span style="color:var(--label-3)">${esc(desc)}</span>`;
     }
     return esc(p);
   }).join("→");
+}
+/* R2.66：切换段提示。亲和是会话级的——切换段视图按「账号+模型」折叠，
+   多会话交错请求会被拼成「← A → B」，看着像切号，其实是各自会话命中自己的
+   亲和账号。仅当「相邻段账号不同 + 本段亲和命中 + 本段无失败」时给这条提示，
+   真正因失败/冷却切号（段内有 errors）时不加，避免掩盖真实故障。 */
+function swSwitchHint(s){
+  if(!s||!s.switched_from) return "";
+  const from=String(s.switched_from.account||"");
+  const to=String(s.account||"");
+  if(!from||from===to) return "";
+  const reason=String(s.reason||"");
+  if(!/本?会话亲和[：:]?命中/.test(reason)) return "";
+  if(s.errors>0) return "";
+  return '<span class="swaffix" title="切换段按账号+模型折叠，多会话交错会被拼成相邻段；各会话仍固定走自己的亲和账号"> · 非切号：另一会话的请求插入</span>';
 }
 /* R1.4：免费池 / 付费池 —— 按**模型粒度**判定，不是按单次扣费。
    免费池 = costmodel.robust_free 判定的真免费模型（线上只有 hy4flash-free）；
@@ -4798,7 +4838,7 @@ function switchHistoryHTML(segs){
           ?'<span class="pill tier-high" title="high · 高质量档">HIGH</span>'
           :'<span class="pill tier-low" title="low · 低成本档">LOW</span>';
         return `<div class="swrow"><div class="swmain"><div class="swtitle">${src} <b>${esc(swLabel(s))}</b> ${tier}<span class="swtier t-${swInFreePool(s)?"free":"paid"}">${swPoolText(s)}</span></div>
-          <div class="swsub">${fmtShort(s.first_at)} · ${s.requests} 次${bad}${s.credit!=null&&s.credit>0?(" · 扣 "+num(s.credit)+" 积分"):""}</div>
+          <div class="swsub">${fmtShort(s.first_at)} · ${s.requests} 次${bad}${s.credit!=null&&s.credit>0?(" · 扣 "+num(s.credit)+" 积分"):""}${swSwitchHint(s)}</div>
           <div class="swreason">${fmtReasonHTML(reason)}</div></div></div>`;
       }).join("")}</div>
     </details></div>`;

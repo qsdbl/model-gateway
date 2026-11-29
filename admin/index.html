@@ -162,14 +162,6 @@ h1{font-size:22px;line-height:28px;font-weight:700;letter-spacing:.35px}
     font-size:0;line-height:16px;text-align:center;border-radius:4px;overflow:hidden}
   .pill.tier-low::before{content:"L";font-size:11px;font-weight:700}
   .pill.tier-high::before{content:"H";font-size:11px;font-weight:700}
-  /* R2.65：窄屏收紧「用量汇总」小时明细行——时间列原固定 42px，但 HH:MM 用
-     10px 等宽数字只需约 32px；平台角标 padding 5px + 列间距 8px 也偏松。
-     三处合计省约 20px，让给模型名/账号名。只作用于 .hitem 内，全局 .ptag
-     （账号行/路由行角标）与桌面视口都不受影响。 */
-  .hitem{gap:3px 5px}
-  .hitem .t{flex:0 0 32px;font-size:10px}
-  .hitem .meta{gap:4px}
-  .hitem .meta .ptag{padding:1px 3px;font-size:9px;line-height:11px}
 }
 /* 图表容器：固定高度 + 内部滚动，跟随主题（canvas 无法读 CSS 变量，颜色在 JS 里显式设） */
 .chart-box{background:var(--surface);border-radius:14px;box-shadow:var(--shadow);
@@ -900,6 +892,15 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
   flex:0 0 auto;margin-left:auto}
 /* R2.53：本次实际扣费积分——真扣费才显示，用强调色区分于耗时/token */
 .hitem .n .cost{color:var(--accent);font-weight:700;font-variant-numeric:tabular-nums}
+/* R2.65：窄屏收紧小时明细行——必须放在桌面 .hitem 规则之后才能覆盖层叠顺序。
+   时间列固定 42px→32px、平台角标 padding 5px→3px、列间距 8px→5px，省约 20px
+   让给模型名/账号名。只作用于 .hitem 内，全局 .ptag 与桌面不受影响。 */
+@media (max-width:480px){
+  .hitem{gap:3px 5px}
+  .hitem .t{flex:0 0 32px;font-size:10px}
+  .hitem .meta{gap:4px}
+  .hitem .meta .ptag{padding:1px 3px;font-size:9px;line-height:11px}
+}
 /* 底部颜色图例：说明色点含义，避免用文字标状态 */
 .hlegend-st{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:8px;
   font-size:11px;line-height:16px;color:var(--label-3)}

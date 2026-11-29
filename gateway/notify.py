@@ -510,9 +510,9 @@ def _credit_rows(by_platform: dict[str, float], limit: float | None = None,
         badge = (f"{limit_pct * 100:.0f}%" if limit_pct is not None and limit_pct <= 1
                  else _fmt_credit(total) + " 积分")
         far = limit_pct is not None and limit_pct < 0.8
-        metrics = f"当日已用 {_fmt_credit(total)} 积分"
-        if limit:
-            metrics += f" · 上限 {_fmt_credit(limit)}"
+        # R2.68：徽章已经是「N 积分」或占比，下方 metrics 再写「当日已用 N 积分」
+        # 就是重复文案，删掉；只在设了上限时保留「上限 N」这条有用信息。
+        metrics = f"上限 {_fmt_credit(limit)}" if limit else ""
         rows.append((disp, "今日消耗", badge,
                      "#0F6E56" if far else "#B45309",
                      "#E1F5EE" if far else "#FEF3C7",
@@ -532,9 +532,13 @@ def _credit_rows(by_platform: dict[str, float], limit: float | None = None,
                 # R2.66 修正：模型行是账号行的从属行（第 7 位 "sub"）——缩进、
                 # 边距收紧、chip 弱化；模型已缩进在账号下，不再重复写「属于谁」。
                 for m in mods[:_MAX_MAIL_MODELS]:
+                    credit = float(m.get("credit") or 0)
+                    # R2.68：0 积分的真免费模型写「免费」而不是「0 积分」——
+                    # 后者看着像漏记/异常，前者一眼说明「这次调用没花钱」。
+                    badge = "免费" if credit == 0 else _fmt_credit(credit) + " 积分"
+                    fg, bg = ("#0F6E56", "#E1F5EE") if credit == 0 else ("#6B7280", "#F3F4F6")
                     rows.append(("模型", display_model(m.get("name")),
-                                 _fmt_credit(m.get("credit", 0)) + " 积分",
-                                 "#6B7280", "#F3F4F6", "", "sub"))
+                                 badge, fg, bg, "", "sub"))
                 if len(mods) > _MAX_MAIL_MODELS:
                     rows.append(("模型", f"另 {len(mods) - _MAX_MAIL_MODELS} 个模型",
                                  "—", "#9CA3AF", "#F3F4F6", "", "sub"))
@@ -552,8 +556,8 @@ def credit_report_parts(*, cta: str = "", link: str = "") -> tuple[str, str, str
     limit = float(cfg.get("limit") or 200) if cfg.get("enabled") else None
     today = date.today().isoformat()
     rows = _credit_rows(by_platform, limit) or [
-        ("WorkBuddy", "WorkBuddy", "0 积分", "#0F6E56", "#E1F5EE", "当日已用 0 积分"),
-        ("Qoder", "Qoder", "0 积分", "#0F6E56", "#E1F5EE", "当日已用 0 积分"),
+        ("WorkBuddy", "今日消耗", "0 积分", "#0F6E56", "#E1F5EE", ""),
+        ("Qoder", "今日消耗", "0 积分", "#0F6E56", "#E1F5EE", ""),
     ]
     subject = f"[网关] {today} 积分消耗 {_fmt_credit(sum(by_platform.values()))}"
     text = today + " 积分消耗\n\n" + "".join(
@@ -620,8 +624,8 @@ def credit_alert_parts(*, cta: str = "", link: str = "") -> tuple[str, str, str]
     cap = _daily_cap_cfg()
     cap_limit = float(cap.get("limit") or 200) if cap.get("enabled") else None
     rows = _credit_rows(by_platform, cap_limit, detail_all) or [
-        ("WorkBuddy", "今日消耗", "0 积分", "#0F6E56", "#E1F5EE", "当日已用 0 积分"),
-        ("Qoder", "今日消耗", "0 积分", "#0F6E56", "#E1F5EE", "当日已用 0 积分"),
+        ("WorkBuddy", "今日消耗", "0 积分", "#0F6E56", "#E1F5EE", ""),
+        ("Qoder", "今日消耗", "0 积分", "#0F6E56", "#E1F5EE", ""),
     ]
     total = sum(float(v or 0) for v in by_platform.values())
     subject = f"[网关] {today} 积分消耗提醒 {_fmt_credit(total)} 积分"
@@ -634,8 +638,9 @@ def credit_alert_parts(*, cta: str = "", link: str = "") -> tuple[str, str, str]
                      f"{_fmt_credit(acc.get('credit', 0))} 积分\n")
             mods = list(acc.get("models", []))
             for m in mods[:_MAX_MAIL_MODELS]:
+                c = float(m.get("credit") or 0)
                 text += (f"      - {display_model(m.get('name'))} "
-                         f"{_fmt_credit(m.get('credit', 0))} 积分\n")
+                         + ("免费\n" if c == 0 else f"{_fmt_credit(c)} 积分\n"))
             if len(mods) > _MAX_MAIL_MODELS:
                 text += f"      - 另 {len(mods) - _MAX_MAIL_MODELS} 个模型\n"
     if cap_limit:
@@ -643,12 +648,14 @@ def credit_alert_parts(*, cta: str = "", link: str = "") -> tuple[str, str, str]
     html = mailer.card_html(
         title="积分消耗提醒",
         subtitle=f"{today} · 平台/账号/模型明细",
-        badge=f"{_fmt_credit(total)} 积分",
+        # R2.68：顶部「今日消耗 N 积分」与下方平台行的「N 积分」徽章重复，
+        # 去掉总数徽章——各平台消耗在下面逐行列着，一眼能看到，不必再汇总一遍。
+        badge="",
         rows=rows,
         rows_style="table",
         cta=cta, link=link,
         footnote="",
-        section_title="今日消耗",
+        section_title="平台消耗明细",
         grad="#7A3B12,#A8551B",
         button_color="#A8551B",
         badge_fg="#B45309",
@@ -842,8 +849,9 @@ def check_credit_threshold() -> bool:
                      f"{_fmt_credit(acc.get('credit', 0))} 积分\n")
             mods = list(acc.get("models", []))
             for m in mods[:_MAX_MAIL_MODELS]:
+                c = float(m.get("credit") or 0)
                 text += (f"      - {display_model(m.get('name'))} "
-                         f"{_fmt_credit(m.get('credit', 0))} 积分\n")
+                         + ("免费\n" if c == 0 else f"{_fmt_credit(c)} 积分\n"))
             if len(mods) > _MAX_MAIL_MODELS:
                 text += f"      - 另 {len(mods) - _MAX_MAIL_MODELS} 个模型\n"
         html = mailer.card_html(

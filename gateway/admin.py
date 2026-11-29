@@ -1169,22 +1169,20 @@ async def api_model_names(request: Request) -> dict:
     """
     require_admin_token(request)
     names: dict[str, str] = {}
-    try:
-        from .workbuddy_upstream import catalog as wb_catalog
-        for m in wb_catalog():
-            mid = m.get("model_name")
-            if mid:
-                names[str(mid)] = str(m.get("display_name") or mid)
-    except Exception:
-        pass
-    try:
-        from . import qoder_upstream as qu
-        for m in qu.catalog():
-            mid = m.get("model_name")
-            if mid:
-                names.setdefault(str(mid), str(m.get("display_name") or mid))
-    except Exception:
-        pass
+    # R2.68：统一走 display_model()——它会给重名模型（hy4flash-free / hy4flash
+    # 都叫「Hy4 flash」）加消歧后缀，前后端同一口径，不再各算各的。
+    from .display import display_model
+    mid_set: set[str] = set()
+    for mod in ("workbuddy_upstream", "qoder_upstream"):
+        try:
+            from importlib import import_module
+            for m in import_module("." + mod, "gateway").catalog():
+                mid = m.get("model_name")
+                if mid and str(mid) not in mid_set:
+                    mid_set.add(str(mid))
+                    names[str(mid)] = display_model(str(mid))
+        except Exception:
+            pass
     return {"ok": True, "names": names}
 
 

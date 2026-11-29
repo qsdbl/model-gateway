@@ -312,9 +312,9 @@ def card_html(
                               font-weight:600;background:#E6F1FB;color:#185FA5;margin-right:6px;">模型网关</span>
                         <span style="font-size:14px;font-weight:600;color:#111827;">{_esc(section_title)}</span>
                     </div>
-                    <span style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;
-                          font-weight:600;background:{badge_bg};color:{badge_fg};
-                          white-space:nowrap;">{_esc(badge)}</span>
+                    {f'<span style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;'
+                      f'font-weight:600;background:{badge_bg};color:{badge_fg};white-space:nowrap;">'
+                      f'{_esc(badge)}</span>' if badge else ''}
                 </div>
                 {detail}
             </div>

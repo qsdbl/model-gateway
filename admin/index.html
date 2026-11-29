@@ -4838,20 +4838,25 @@ function switchHistoryHTML(segs){
       <span id="swDesc" style="font-size:13px;color:var(--label-3)"></span>
     </div>
     <details style="margin-top:10px"><summary style="font-size:13px;color:var(--label-3);cursor:pointer">展开文字明细</summary>
-      <div class="card scroll-list" style="margin-top:8px">${segs.slice(0,60).map(s=>{
-        const src=s.switched_from?`← ${esc(swLabel(s.switched_from))}`:'起点';
-        const bad=s.errors?` · <span style="color:var(--err)">${s.errors} 次失败</span>`:"";
-        const reason=String(s.reason||"调度器选择").replace(/\d+\.\d{6,}/g,m=>num(Number(m)));
-        // R2.63 补充：文字明细滚动日志也加 low/high 档位角标——和「模型分布」汇总、
-        // 「请求」tab 日志用同一口径（s.public_mode），别让用户只在分布图里看得到档位。
-        const tier=(String(s.public_mode||"").toLowerCase()==="high")
-          ?'<span class="pill tier-high" title="high · 高质量档">HIGH</span>'
-          :'<span class="pill tier-low" title="low · 低成本档">LOW</span>';
-        return `<div class="swrow"><div class="swmain"><div class="swtitle">${src} <b>${esc(swLabel(s))}</b> ${tier}<span class="swtier t-${swInFreePool(s)?"free":"paid"}">${swPoolText(s)}</span></div>
-          <div class="swsub">${fmtShort(s.first_at)} · ${s.requests} 次${bad}${s.credit!=null&&s.credit>0?(" · 扣 "+num(s.credit)+" 积分"):""}${swSwitchHint(s)}</div>
-          <div class="swreason">${fmtReasonHTML(reason)}</div></div></div>`;
-      }).join("")}</div>
+      <div class="card scroll-list" id="swDetailList" style="margin-top:8px">${swDetailRowsHTML(segs)}</div>
     </details></div>`;
+}
+
+/* R2.66：文字明细列表抽成独立函数——liveRefresh 每 5 秒只重绘这一块，
+   不再整块重建 switchHistoryHTML（那样会 dispose 图表、丢展开态）。 */
+function swDetailRowsHTML(segs){
+  return (segs||[]).slice(0,60).map(s=>{
+    const src=s.switched_from?`← ${esc(swLabel(s.switched_from))}`:'起点';
+    const bad=s.errors?` · <span style="color:var(--err)">${s.errors} 次失败</span>`:"";
+    const reason=String(s.reason||"调度器选择").replace(/\d+\.\d{6,}/g,m=>num(Number(m)));
+    // R2.63：文字明细也加档位角标——与「模型分布」「请求」日志同口径（s.public_mode）。
+    const tier=(String(s.public_mode||"").toLowerCase()==="high")
+      ?'<span class="pill tier-high" title="high · 高质量档">HIGH</span>'
+      :'<span class="pill tier-low" title="low · 低成本档">LOW</span>';
+    return `<div class="swrow"><div class="swmain"><div class="swtitle">${src} <b>${esc(swLabel(s))}</b> ${tier}<span class="swtier t-${swInFreePool(s)?"free":"paid"}">${swPoolText(s)}</span></div>
+      <div class="swsub">${fmtShort(s.first_at)} · ${s.requests} 次${bad}${s.credit!=null&&s.credit>0?(" · 扣 "+num(s.credit)+" 积分"):""}${swSwitchHint(s)}</div>
+      <div class="swreason">${fmtReasonHTML(reason)}</div></div></div>`;
+  }).join("");
 }
 
 function swInitChart(){
@@ -5214,14 +5219,14 @@ function swDrawTime(){
   c.setOption({
     backgroundColor:"transparent",
     /* R2.29：左侧空白根因——grid.left=142 但两行标签实际只需 ~70px，右对齐后
-       左边空出一大截。实测文本宽（WB 可叹飘零=65px、hy4flash-free=70px），
+       左边空出一大截。实测文本宽（WB 昵称=65px、hy4flash-free=70px），
        axisLabel.width 收到 76/84 刚好容纳，grid.left=width+间距 → 绘图区左移变宽。 */
     grid:{left:compact?86:96,right:compact?12:16,top:18,bottom:28},
     xAxis:{type:"value",min:0,max:axisMax,interval:axisStep,
       axisLabel:{color:th.sub,formatter:v=>Math.round(v/60)+"m"},
       splitLine:{lineStyle:{color:th.grid}},axisLine:{lineStyle:{color:th.grid}}},
-    /* R2.27：Y轴标签原来是「WB 可叹飘零 · hy4flash-free」单行被 truncate 成
-       「WB 可叹飘 · hy4f...」。改为 formatter 分两行（账号/模型各一行），
+    /* R2.27：Y轴标签原来是「WB 昵称 · hy4flash-free」单行被 truncate 成
+       「WB 昵称 · hy4f...」。改为 formatter 分两行（账号/模型各一行），
        每行都短、完整可读。依据 ECharts option.html#xAxis.axisLabel（formatter/width/overflow）。
        R2.29：width 从 100/132 收紧到 76/84（实测两行各 ≤70px），overflow 由 breakAll
        改 truncate+「…」——breakAll 会把英文模型名腰斩（hy4flash-fr/ee）。 */
@@ -6420,7 +6425,14 @@ async function liveRefresh(){
         const box=document.getElementById("reqList");
         if(box) patchDOM(box,reqRowsHTML(items));
       }
-      if(sw){ SW.segs=sw; swDraw(); }
+      if(sw){
+        SW.segs=sw;
+        // R2.66：文字明细之前只在首屏构建，5 秒刷新只重绘图表 → 明细永远是旧快照。
+        // 现在单独重绘明细容器，保留滚动位置与 <details> 展开态；图表照旧 swDraw。
+        const dl=document.getElementById("swDetailList");
+        if(dl){ const top=dl.scrollTop; dl.innerHTML=swDetailRowsHTML(sw); dl.scrollTop=top; }
+        swDraw();
+      }
     }else if(p==="models"){
       let d;
       // R2.54：必须带当前档位——否则 5 秒刷新走后端默认 low，把 high 的

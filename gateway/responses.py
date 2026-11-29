@@ -353,9 +353,11 @@ async def responses_endpoint(request: Request) -> Any:
     fields: dict[str, Any] = {}
     finalized = {"done": False}
     chosen_ctx: dict[str, Any] = {}   # R1：chosen 确定后填入，供 finalize 里的 high 提醒读
+    est_tokens_for_log = 0             # R2.70：调度用的 est_tokens，finalize 复用同口径
 
     def finalize(status: str, error: str | None = None, **extra: Any) -> None:
         # 与 chat 端点一致：任何退出路径恰好落一次终态
+        nonlocal est_tokens_for_log
         if finalized["done"]:
             return
         finalized["done"] = True
@@ -380,7 +382,8 @@ async def responses_endpoint(request: Request) -> Any:
         store.finalize_request(
             req_id, status=status, error=error,
             latency_ms=int((time.monotonic() - started) * 1000),
-            token_estimate=sum(len(str(m.get("content", ""))) // 4 for m in messages),
+            token_estimate=est_tokens_for_log or sum(
+                len(str(m.get("content", ""))) // 4 for m in messages),
             platform=fields.get("platform"), model_name=fields.get("model_name"),
             account_label=fields.get("account_label"), choose_reason=fields.get("choose_reason"),
             **extra,
@@ -406,7 +409,15 @@ async def responses_endpoint(request: Request) -> Any:
         and any(isinstance(p, dict) and p.get("type") == "image_url" for p in m["content"])
         for m in messages if isinstance(m, dict)
     )
-    plan = _route(need_tools, need_image, messages)
+    # R2.70：与 /v1/chat/completions 同口径计算 est_tokens（含事实块），
+    # 供调度器按「本次预计扣费」排序——漏传会让所有模型估成免费。
+    from .app import _estimate_tokens
+    from . import facts as _facts
+    need_context = _estimate_tokens({"messages": messages})
+    fact_mode = _facts.pick_mode({"messages": messages})
+    est_tokens = need_context + _facts.token_estimate(fact_mode)
+    est_tokens_for_log = est_tokens
+    plan = _route(need_tools, need_image, messages, est_tokens=est_tokens)
     if not plan.candidates:
         finalize("error", f"route:{plan.reason}")
         raise HTTPException(status_code=503, detail=plan.reason)
@@ -640,15 +651,22 @@ def _call_upstream_with_retry(payload: dict[str, Any], messages: list[dict[str, 
     raise RuntimeError("no candidate")
 
 
-def _route(need_tools: bool, need_image: bool, messages: list[dict[str, Any]]):
+def _route(need_tools: bool, need_image: bool, messages: list[dict[str, Any]],
+           est_tokens: int = 0):
     """候选计划（P35：与 chat 端点同一套调度器）。
 
     返回的是 Plan（含排序后的候选列表），Responses 入口按顺序尝试，
     上游失败就换下一个候选。
+
+    R2.70：**必须传 est_tokens**。此前这里漏传，build_plan 用默认 0，
+    而 costmodel.cost_at(name, 0) 对任何模型都返回 0.0 —— 所有候选被当成
+    「本次免费」，价格排序彻底失效，随机/轮转挑中 hy4std 等高价模型。
+    chat 端点 app.py 一直是传的，两个入口口径必须一致。
     """
     from .app import build_plan
     return build_plan(
         {"messages": messages},
         need_tools=need_tools, need_image=need_image,
         need_context=sum(len(str(m.get("content", ""))) // 4 for m in messages),
+        est_tokens=est_tokens,
     )

@@ -1255,6 +1255,8 @@ class Store:
                 """SELECT platform, coalesce(sum(actual_credit), 0) AS c
                    FROM requests
                    WHERE date(created_at,'unixepoch','localtime')=?
+                     AND platform IS NOT NULL AND platform != 'unknown'
+                     AND actual_credit IS NOT NULL
                    GROUP BY platform""",
                 (day,),
             ).fetchall()
@@ -1272,6 +1274,7 @@ class Store:
                    FROM requests
                    WHERE date(created_at,'unixepoch','localtime')=?
                      AND actual_credit IS NOT NULL
+                     AND platform IS NOT NULL AND platform != 'unknown'
                    GROUP BY platform, account_label, model_name""",
                 (day,),
             ).fetchall()
@@ -1295,16 +1298,17 @@ class Store:
             p["accounts"] = sorted(accs, key=lambda a: -a["credit"])
         return out
 
-    # R1 双模式统计：`public_model` 的过滤条件。历史数据是 personal-agent
-    # （low 模式的直接前身，配置镜像），按建议归入 low，保证历史曲线不断档。
-    # 返回 (sql_fragment, params)；model in (None,"all") 时不过滤。
+    # R2.67：`public_model` 过滤条件只认 low/high 两个对外档位。旧版把历史
+    # personal-agent 归入 low，用户已明确取消这种兼容——历史记录是什么档位
+    # 就按什么档位统计，不再偷偷并进 low。返回 (sql_fragment, params)；
+    # model in (None,"all") 时不过滤。
     @staticmethod
     def _usage_model_filter(model: str | None) -> tuple[str, list[Any]]:
         m = (model or "").strip().lower()
         if m in ("", "all"):
             return "", []
         if m == "low":
-            return " AND public_model IN ('low','personal-agent')", []
+            return " AND public_model='low'", []
         if m == "high":
             return " AND public_model='high'", []
         return " AND public_model=?", [model]

@@ -21,7 +21,7 @@ from typing import Any
 
 from . import mailer
 from .config import settings
-from .display import display_label
+from .display import display_label, display_model
 from .store import store
 
 _PREFIX = "notify.r1."
@@ -479,6 +479,10 @@ def credit_overview() -> dict[str, float]:
         return {}
 
 
+# R2.66：邮件里每个账号最多逐项列出的模型数，超出聚合成一行，避免邮件过长。
+_MAX_MAIL_MODELS = 8
+
+
 def _fmt_credit(value: float) -> str:
     """积分显示：整数就不带小数点尾数（200 而不是 200.00）。"""
     try:
@@ -514,19 +518,26 @@ def _credit_rows(by_platform: dict[str, float], limit: float | None = None,
                      "#E1F5EE" if far else "#FEF3C7",
                      metrics))
         # 账号汇总 + 账号下模型明细
+        # R2.66：模型消耗从「一段文字」改成逐项列表——每个模型独占一行，
+        # 更直观；模型名统一走 display_model（hunyuan-chat → Hunyuan-Turbos）。
         if detail:
             p = (detail.get(str(plat)) or {})
             for acc in p.get("accounts", []):
                 name = display_label(acc.get("label", ""))
                 a_badge = _fmt_credit(acc.get("credit", 0)) + " 积分"
-                mods = "；".join(
-                    f"{m['name']} {_fmt_credit(m['credit'])}"
-                    for m in acc.get("models", [])[:6])
-                if len(acc.get("models", [])) > 6:
-                    mods += f"；另 {len(acc['models']) - 6} 个模型"
+                mods = list(acc.get("models", []))
                 rows.append(("账号", name, a_badge,
                              "#185FA5", "#E6F1FB",
-                             mods or "该账号今日无真实扣费明细"))
+                             f"本账号今日 {len(mods)} 个模型有真实扣费"))
+                for m in mods[:_MAX_MAIL_MODELS]:
+                    rows.append(("模型", display_model(m.get("name")),
+                                 _fmt_credit(m.get("credit", 0)) + " 积分",
+                                 "#6B7280", "#F3F4F6",
+                                 " · 属于 " + name))
+                if len(mods) > _MAX_MAIL_MODELS:
+                    rows.append(("模型", f"另 {len(mods) - _MAX_MAIL_MODELS} 个模型",
+                                 "—", "#9CA3AF", "#F3F4F6",
+                                 "本账号其余真实扣费模型，未逐项展开"))
     return rows
 
 
@@ -618,10 +629,15 @@ def credit_alert_parts(*, cta: str = "", link: str = "") -> tuple[str, str, str]
     for k, v in by_platform.items():
         text += f"{_PLAT_DISPLAY.get(str(k).lower(), k)}：{_fmt_credit(v)} 积分\n"
         for acc in (detail_all.get(str(k), {}).get("accounts", [])):
-            text += (f"  · {display_label(acc.get('label', ''))} "
-                     f"{_fmt_credit(acc.get('credit', 0))} 积分："
-                     + "，".join(f"{m['name']} {_fmt_credit(m['credit'])}"
-                                for m in acc.get("models", [])[:6]) + "\n")
+            aname = display_label(acc.get("label", ""))
+            text += (f"  · 账号 {aname} "
+                     f"{_fmt_credit(acc.get('credit', 0))} 积分\n")
+            mods = list(acc.get("models", []))
+            for m in mods[:_MAX_MAIL_MODELS]:
+                text += (f"      - {display_model(m.get('name'))} "
+                         f"{_fmt_credit(m.get('credit', 0))} 积分\n")
+            if len(mods) > _MAX_MAIL_MODELS:
+                text += f"      - 另 {len(mods) - _MAX_MAIL_MODELS} 个模型\n"
     if cap_limit:
         text += f"\n每日上限 {_fmt_credit(cap_limit)} 积分\n"
     html = mailer.card_html(
@@ -819,11 +835,17 @@ def check_credit_threshold() -> bool:
         if cap_limit:
             text += f"每日上限 {_fmt_credit(cap_limit)} 积分。\n"
         # 纯文本也带上账号/模型明细（邮件客户端纯文本视图一致）
+        # R2.66：模型逐项列出 + display_model 统一显示名。
         for acc in (detail_all.get(plat_key, {}).get("accounts", [])):
-            text += (f"  · {display_label(acc.get('label', ''))} "
-                     f"{_fmt_credit(acc.get('credit', 0))} 积分："
-                     + "，".join(f"{m['name']} {_fmt_credit(m['credit'])}"
-                                for m in acc.get("models", [])[:6]) + "\n")
+            aname = display_label(acc.get("label", ""))
+            text += (f"  · 账号 {aname} "
+                     f"{_fmt_credit(acc.get('credit', 0))} 积分\n")
+            mods = list(acc.get("models", []))
+            for m in mods[:_MAX_MAIL_MODELS]:
+                text += (f"      - {display_model(m.get('name'))} "
+                         f"{_fmt_credit(m.get('credit', 0))} 积分\n")
+            if len(mods) > _MAX_MAIL_MODELS:
+                text += f"      - 另 {len(mods) - _MAX_MAIL_MODELS} 个模型\n"
         html = mailer.card_html(
             title="积分消耗提醒",
             subtitle=f"{today} · {plat_disp}",

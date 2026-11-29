@@ -717,7 +717,13 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
    柱顶标签 bottom:100% 向上伸进预留的 20px 顶部空间，
    与上面的读数行（.hpeak）分行，不再重叠。窄屏自动缩短、ewige 峰值才标。 */
 .hbarpk{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);white-space:nowrap;
-  font-size:11px;line-height:14px;font-weight:700;color:var(--accent);pointer-events:none}
+  font-size:11px;line-height:14px;font-weight:700;color:var(--accent);pointer-events:none;
+  /* R2.67：积分/token 标签较宽（如 277.17），相邻高柱会糊成一团——加不透明
+     背景让后来者盖住前者，且给圆角内边距与折线标签 .hlinepk 同款。 */
+  background:var(--surface);padding:0 3px;border-radius:3px}
+/* R2.67：交错 —— 相邻两根被标注的柱，标签上下错开一行，避免水平重叠。
+   奇数序号上移 11px；.hbars 顶部留白同步从 22px 加到 34px 容纳上移的标签。 */
+.hbarpk.stagger{transform:translateX(-50%) translateY(-11px)}
 .hlinepk{position:absolute;transform:translate(-50%,-125%);white-space:nowrap;pointer-events:none;
   font-size:11px;line-height:14px;font-weight:700;color:var(--accent);
   padding:0 3px;border-radius:3px;background:var(--surface)}
@@ -731,7 +737,8 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
 .hlinehit button:hover{background:color-mix(in srgb,var(--accent) 12%,transparent)}
 /* R2.23：折线选中态只保留淡底高亮；竖线已去掉（用户反馈中间那条竖线多余）。 */
 .hlinehit button[aria-pressed="true"]{background:color-mix(in srgb,var(--accent) 10%,transparent)}
-.hbars{display:flex;align-items:flex-end;gap:2px;height:54px;margin-top:22px}
+/* R2.67：顶部留白 22→34px，容纳交错上移的标签（.hbarpk.stagger 上移 11px）。 */
+.hbars{display:flex;align-items:flex-end;gap:2px;height:54px;margin-top:34px}
 .hbars button{flex:1 1 0;min-width:0;height:100%;padding:0;border:0;background:none;cursor:pointer;
   display:flex;align-items:flex-end}
 /* R2.57：全部模式 stacked 柱必须上下堆叠（low 在下/high 在上）。
@@ -822,6 +829,12 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
 .swfirst{font-size:12px;line-height:16px;color:var(--label-3)}
 .swsub{font-size:12px;line-height:16px;color:var(--label-2);margin-top:2px}
 .swreason{font-size:11px;line-height:15px;color:var(--label-3);margin-top:2px;overflow-wrap:anywhere}
+/* R2.66：会话亲和日志高亮——命中绿 / 未用琥珀 / 回退灰，一眼看出走没走。
+   色阶沿用邮件统一卡片语义（成功绿 #0F6E56 / 需确认琥珀 #854F0B）。 */
+.swaff{display:inline-block;padding:1px 7px;border-radius:999px;font-weight:600;margin-right:4px}
+.swaff-hit{background:#E1F5EE;color:#0F6E56}
+.swaff-skip{background:#FEF3C7;color:#854F0B}
+.swaff-fallback{background:#F3F4F6;color:#4B5563}
 /* 调度切换图表控件行：播放按钮 + 段计数 + 当前段说明 */
 .sw-controls{display:flex;align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap}
 .sw-controls .btn{font-size:12px;line-height:16px;padding:4px 10px}
@@ -914,8 +927,12 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
 .hlegend-st span{display:inline-flex;align-items:center;gap:5px}
 .hlegend-st i{width:7px;height:7px;border-radius:50%;display:inline-block}
 .mdl{display:flex;align-items:center;gap:8px;padding:4px 0}
-.mdl .nm{font-size:12px;line-height:16px;color:var(--label);flex:1 1 auto;overflow:hidden;
+/* R2.67：模型名不再 flex:1 占满——否则后面的 tier 角标被推到右侧贴着数值。
+   改成 0 1 auto + min-width:0 后，[模型名][角标] 紧跟左侧，长名仍能省略号截断；
+   .mdl-spacer 占满剩余空间把 [数值][条形] 推到右边。 */
+.mdl .nm{font-size:12px;line-height:16px;color:var(--label);flex:0 1 auto;min-width:0;overflow:hidden;
   text-overflow:ellipsis;white-space:nowrap}
+.mdl .mdl-spacer{flex:1 1 auto;min-width:4px}
 .mdl .ct{font-size:11px;line-height:15px;color:var(--label-3);font-variant-numeric:tabular-nums;flex:0 0 auto}
 .mdl .bw{flex:0 0 56px;height:4px;border-radius:2px;background:var(--fill);overflow:hidden}
 .mdl .bw i{display:block;height:100%;background:var(--accent);border-radius:2px}
@@ -1229,7 +1246,7 @@ async function copyText(text){
 /* ---------- 扫码登录分享卡片（手机长按保存图片） ----------
    用户原话：把扫码登录做成手机上可长按保存的图片。
    做法：内联 SVG 二维码 → Image → Canvas 绘卡片 → toDataURL(png)。
-   参考常见分享卡做法：白底二维码 + 标题/副标题/提示，
+   参考 4k-resource-hub 火烧云预报 ShareCard.tsx：白底二维码 + 标题/副标题/提示，
    pixelRatio=2 高清输出。移动端长按图片即可保存/识别。 */
 const QRCARD_TEXT={
   workbuddy:{brand:"WorkBuddy",title:"扫码登录 WorkBuddy",
@@ -1885,7 +1902,10 @@ function modelVisible(x){
 
 function modelRow(x){
   const g=groupOf(x);
-  const sub=[x.model_name];
+  /* R2.67：副标题不再重复 model_name——标题已是唯一显示名（display_name，如 Hy4）。
+     旧版副标题第一行写 model_name（hy4std），和标题的 Hy4 构成「一个模型两个名字」，
+     用户明确要求只显示一个名字。上下文/图片能力仍有信息量，保留；没有了就不画副标题。 */
+  const sub=[];
   if(x.context_window) sub.push(ctxText(x.context_window));
   if(x.image) sub.push("支持图片");
   const badges=[];
@@ -1899,9 +1919,10 @@ function modelRow(x){
   else if(ds==="temp") badges.push(`<span class="pill warn">临时禁用</span>`);
   const right=x.active?'<span class="tick">✓</span>'
     :`<span class="pill ${g==="free"?"ok":(g==="high"?"err":"plain")}">${esc(priceText(x))}</span>`;
+  const subHTML=sub.length?`<div class="rsub">${esc(sub.join(" · "))}</div>`:"";
   return `<div class="row tap${x.active?" active":""}" data-model="${esc(x.model_name)}">
     <div class="rmain"><div class="rtitle">${esc(x.display_name||x.model_name)}${badges.join("")}</div>
-      <div class="rsub">${esc(sub.join(" · "))}</div></div>
+      ${subHTML}</div>
     <div class="rright">${right}</div></div>`;
 }
 
@@ -1998,7 +2019,7 @@ function paintModels(){
           ? `<button type="button" class="banbtn on" data-banmodel="${esc(g.model)}" data-banact="restore" title="已临时禁用，点击恢复">已禁用</button>`
           : `<button type="button" class="banbtn" data-banmodel="${esc(g.model)}" data-banact="pick" title="禁用该模型">禁用</button>`);
       return `<div class="row${tick?" active":""}"><div class="rmain">
-        <div class="rtitle">${platBadge(g.platform)} ${esc(g.model)} ${pill}${many}${lastUsed}</div>
+        <div class="rtitle" title="${esc(g.model)}">${platBadge(g.platform)} ${esc(modelDisp(g.model))} ${pill}${many}${lastUsed}</div>
         <div class="sched-accts">${accts}</div>
       </div><div class="rright rr-act">${tick}${banBtn}</div></div>`;
     }).join("");
@@ -2029,7 +2050,7 @@ function paintModels(){
     h+=`<div class="group"><div class="ghead">当前选中 · 自动调度预览</div><div class="card">
       <div class="row active"><div class="rmain">
         <div class="rtitle">${esc(a.display_name||a.model_name)}<span class="pill ${priceCls}">${esc(activePrice)}</span></div>
-        <div class="rsub">${esc(a.model_name)} · 对外名 ${esc(a.public_name||"")}${acc?(" · 账号 "+platBadge(acc.platform,dispLabel(acc.label))+" "+esc(dispLabel(acc.label))):""} · 调度预览</div>
+        <div class="rsub">${esc(modelDisp(a.model_name))} · 对外名 ${esc(a.public_name||"")}${acc?(" · 账号 "+platBadge(acc.platform,dispLabel(acc.label))+" "+esc(dispLabel(acc.label))):""} · 调度预览</div>
         <div class="rsub" style="margin-top:4px;color:var(--label-3)">最近没有请求；这是短请求的调度预览，免费只认官方免费池，付费按倍率计。</div>
       </div><div class="rright"><span class="tick">✓</span></div></div>
     </div></div>`;
@@ -2172,7 +2193,7 @@ function paintDispatchTop(){
   bar.hidden=false;
   bar.innerHTML=`<div class="card dbar">
     <div class="dmain"><b>已临时禁用 ${n} 个模型</b>
-      <span class="dnames">${esc((DISP.temp||[]).map(x=>x.model).join("、"))}</span></div>
+      <span class="dnames">${esc((DISP.temp||[]).map(x=>modelDisp(x.model)).join("、"))}</span></div>
     <button type="button" class="drestore" id="dispatchRestoreAll">恢复默认</button>
   </div>`;
   const b=document.getElementById("dispatchRestoreAll");
@@ -2221,7 +2242,7 @@ function dispatchChoice(model){
     const ov=document.getElementById("overlay"), box=document.getElementById("alert");
     box.classList.add("wide");
     box.innerHTML=`
-      <div class="head"><h2>禁用 ${esc(model)}</h2>
+      <div class="head"><h2>禁用 ${esc(modelDisp(model))}</h2>
         <div class="msg">禁用后调度不再选它，请求走其他模型。</div></div>
       <div class="rows">
         <div class="arow"><span>临时禁用</span><b>24 小时后自动恢复</b></div>
@@ -2418,8 +2439,15 @@ function modelRows(d,mode,metric,label){
   // R2.19：pending（请求中）的记录还没有模型名，后端标成 "unknown"。
   // 这种「还没确定」的行不该出现在模型分布里，容易让人以为真有个 unknown 模型在跑。
   // 请求数仍计入小时总量（后端口径不变），只是这里不单列这一行。
-  const list=(d.models||[]).filter(m=>
-    m.name!=="unknown" && (!mode||mode==="all"||m.public_mode===mode));
+  // R2.67：档位过滤必须按 modes 数组——后端 usage_day 顶层 models 的 public_mode
+  // 是 setdefault 保留的首条（几乎全是 low），同一模型走过 high 时只在 modes 里。
+  // 旧版用 m.public_mode===mode 导致点 high 全空（明明「全部」里能看到 high 记录）。
+  const list=(d.models||[]).filter(m=>{
+    if(m.name==="unknown") return false;
+    if(!mode||mode==="all") return true;
+    const modes=(m.modes&&m.modes.length)?m.modes:[m.public_mode||"low"];
+    return modes.includes(mode);
+  });
   if(!list.length) return "";
   /* R2.53：模型分布跟上方图表同指标——切到积分显示各模型消耗积分、切到 token
      显示各模型 token，占比也按同一口径算。后端 usage_day 的 models 已带 credit/tokens。 */
@@ -2440,11 +2468,13 @@ function modelRows(d,mode,metric,label){
     /* 积分视图下没拿到上游扣费的模型（credit=0）不硬凑「0 分」误导，显示 —。
        模型分布的积分带「分」单位（区别于请求数/token），峰值标注则按用户要求只显数值。 */
     const txt=metric==="credit"?(v?creditText(v)+" 分":"—"):met.fmt(v);
-    /* R2.65：角标从模型名前挪到模型名后——用户要「模型名在前、档位跟在后面」。
-       仍在 .nm 外，避免 .nm 的 overflow:hidden+ellipsis 把角标一起截掉。
-       整行可点：弹出该模型按账号/按小时的消耗分布（data-breakdown 带真实 model_name，
-       不能用对外档位名 public_model——hy4std 的 public_model 是 gpt-5.5）。 */
-    return `<div class="mdl tap" data-breakdown="${esc(m.name)}" data-label="${esc(label||"__all__")}" data-day="${esc(d.day||"")}" title="查看 ${esc(m.name)} 的消耗分布"><span class="nm">${esc(m.name)}</span>${tier}
+    /* R2.65/67：角标紧跟模型名（不是贴着右侧数值）。.nm 不再 flex:1 占满，
+       后面加 .mdl-spacer(flex:1) 把数值/条形推到右边——这样 [模型名][角标] 紧贴左侧，
+       [数值][条形] 靠右。角标仍在 .nm 外避免省略号截断。
+       显示名走全站唯一口径 modelDisp（Hy4），原始 id 只在 data/title 里。
+       整行可点：弹出该模型按账号/按小时的消耗分布（data-breakdown 用真实 model_name）。 */
+    const disp=modelDisp(m.name,m);
+    return `<div class="mdl tap" data-breakdown="${esc(m.name)}" data-label="${esc(label||"__all__")}" data-day="${esc(d.day||"")}" title="${esc(disp)}（${esc(m.name)}）· 查看消耗分布"><span class="nm">${esc(disp)}</span>${tier}<span class="mdl-spacer"></span>
       <span class="ct">${txt}</span>
       <span class="bw"><i style="width:${pct}%"></i></span></div>`;
   }).join("");
@@ -2515,7 +2545,7 @@ function drillHTML(label,d,hour,metric,mode){
     ${graphic}</div>`;
 }
 
-function hourBody(label,d,hour,isLatest){
+function hourBody(label,d,hour,isLatest,afterHead){
   const h=(d.hours||[]).find(x=>x.hour===hour);
   if(!h) return "";
   const key=label+"|"+d.day+"|"+hour;
@@ -2526,7 +2556,9 @@ function hourBody(label,d,hour,isLatest){
   const head0=`${hour}:00 · ${h.requests} 次请求${
     h.latency?` · 最慢 ${(h.latency/1000).toFixed(1)}s`:""}${
     h.errors?` · ${h.errors} 次失败`:""}`;
-  const head=`<div class="hsum">${latest}${head0}</div>`;
+  /* R2.67：下钻图插在「1 小时汇总文案」之后、明细列表之前——用户要求两段
+     汇总文案（今日 + 1 小时）挨在一起，图紧贴 1 小时汇总下方，不再夹在中间。 */
+  const head=`<div class="hsum">${latest}${head0}</div>`+(afterHead||"");
   if(items==="loading"||items==null)
     return head+'<div class="uload">读取明细…</div>';
   /* R2.22：进行中的请求也要保留——它是一条真实请求。模型名在路由确定后由后端
@@ -2554,7 +2586,7 @@ function hourBody(label,d,hour,isLatest){
     return `<div class="hitem" data-st="${esc(st)}"><i class="sdot"></i>
       <span class="t">${hhmm(it.at)}</span>
       <span class="meta">${badge}${acct?`<span class="acct">${esc(acct)}</span>`:""}
-        <span class="m">${esc(model||"—")}</span>${tier}</span>
+        <span class="m" title="${esc(model||"")}">${esc(model?modelDisp(model):"—")}</span>${tier}</span>
       <span class="n">${
         /* R2.53：每条明细显示本次实际扣费积分——用户要追踪「哪次任务消耗了
            六七百积分」。actual_credit 为 null（上游没回传）不显示，0（免费）
@@ -2649,11 +2681,14 @@ function hoursHTML(label,d){
   /* R2.53：标注数值的点从「仅最高 1 个」扩到「前三」。用户要在手机上直接看到
      第一/第二高各消耗多少，不必一个个点。取按当前指标值降序的前 3 个小时
      （并列也各占一个位置；值为 0 的不标）。 */
-  const topHours=new Set([...hrs]
-    .filter(h=>val(h)>0)
-    .sort((a,b)=>val(b)-val(a))
-    .slice(0,3)
-    .map(h=>h.hour));
+  const topRanked=[...hrs].filter(h=>val(h)>0).sort((a,b)=>val(b)-val(a)).slice(0,3);
+  const topHours=new Set(topRanked.map(h=>h.hour));
+  /* R2.67：柱状图顶部数值交错——按标注柱在渲染序列里的相邻关系决定上下错行。
+     单纯按数值排名交错不够：三高柱若在轴上不相邻，就不需要错开；相邻才错。
+     这里给「当前柱是标注柱 且 紧邻的前一根柱也是标注柱」时上移，保证任意相邻
+     两根标注柱一高一低，水平方向即使贴着也不重叠。 */
+  const shownHourList=shownHrs.map(h=>h.hour);  // hour 是零填充字符串（"09"）
+  const peakOf=hr=>topHours.has(String(hr).padStart(2,"0"));
   const total=mode==="all"?(d.requests||0):hrs.reduce((a,h)=>a+val(h),0);
   const met=METRICS.find(m=>m.k===metric)||METRICS[0];
   /* R2.2：顶部读数行是「当前读数」，不是固定峰值——
@@ -2734,12 +2769,17 @@ function hoursHTML(label,d){
         inner=`<i style="height:${hgt}px"></i>`;
       }
       const tip=showBoth?`${h.hour}:00 · low ${met.fmt(mval(h,"low"))} / high ${met.fmt(mval(h,"high"))}`:`${h.hour}:00 · ${met.fmt(v)}`;
+      /* R2.67：相邻标注柱上下交错——若紧邻的前一根柱也被标注，本柱标签上移一行，
+         两标签一高一低不再水平糊住。孤立标注柱保持贴柱顶（不无谓上移）。 */
+      const i=shownHourList.indexOf(h.hour);
+      const prevAlsoPeak=i>0 && peakOf(shownHourList[i-1]);
+      const staggerCls=(isPeak&&prevAlsoPeak)?" stagger":"";
       return `<button type="button" data-hour="${h.hour}" class="${h.errors?"haserr":""} ${showBoth?"stacked":""}"
         aria-pressed="${sel===h.hour}" aria-label="${h.hour} 点 ${met.fmt(v)}"
         title="${tip}">${inner}${
           /* R2.55：标签贴各自柱顶，而不是统一贴在 button 顶部（原来三根柱
              高低不同、标签却挤在同一行）。bottom 用柱高 hgt，按钮是 relative。 */
-          isPeak?`<span class="hbarpk" style="bottom:${hgt}px">${met.fmt(v)}</span>`:""}</button>`;
+          isPeak?`<span class="hbarpk${staggerCls}" style="bottom:${hgt}px">${met.fmt(v)}</span>`:""}</button>`;
     }).join("");
     const legend=showBoth?`<div class="hlegend"><span><i style="background:var(--accent)"></i>low</span><span><i style="background:var(--purple,#8944AB)"></i>high</span></div>`:"";
     graph=`<div class="hbars">${bars}</div>${legend}`;
@@ -2763,11 +2803,13 @@ function hoursHTML(label,d){
   const shownHour=sel!=null?sel:latestHour;
   /* R2.23：删掉「最新 / 08:00 明细 / 实时跟踪」独立标题行——默认就是实时跟踪，
      按钮多余；「最新」标签内联到明细文案行（sel==null 即默认最新时显示）。 */
-  /* R2.53：二次点同一柱进入下钻——在明细上方插入分钟分桶分布图。 */
+  /* R2.53 + R2.67：二次点同一柱进入下钻。图插在「1 小时汇总文案」之后
+     （drillHTML 作为 afterHead 传给 hourBody），这样两段汇总文案挨在一起、
+     图紧贴 1 小时汇总下方，不再夹在两段文案中间。 */
   const drilled=US.drill.get(label)&&sel!=null;
   const hourPanel=shownHour!=null
-    ? (drilled?drillHTML(label,d,shownHour,metric,mode):"")
-      + hourBody(label,d,shownHour,sel==null&&!drilled)
+    ? hourBody(label,d,shownHour,sel==null&&!drilled,
+        drilled?drillHTML(label,d,shownHour,metric,mode):"")
     : '<div class="uload">点图看那一小时的明细</div>';
   const body=total
     ? `${controls}${readout}${graph}<div class="hx">${axisTicks().map(t=>`<span>${t}</span>`).join("")}</div>${sum}
@@ -2875,7 +2917,7 @@ function mbClose(){
 async function modelBreakdownDialog(model,label,day){
   const ov=document.getElementById("overlay"), box=document.getElementById("alert");
   box.className="alert wide mb-dialog";
-  box.innerHTML=`<div class="head"><h2>${esc(model)} · 消耗分布</h2>
+  box.innerHTML=`<div class="head"><h2>${esc(modelDisp(model))} · 消耗分布</h2>
     <div class="msg">${esc(dayLabelSafe(day))} · ${label&&label!=="__all__"?esc(dispLabel(label)):"全部账号"}</div></div>
     <div class="mb-body"><div class="uload">加载中…</div></div>`;
   ov.classList.add("show");
@@ -2889,8 +2931,11 @@ async function modelBreakdownDialog(model,label,day){
     return;
   }
   const b=box.querySelector(".mb-body"); if(!b) return;
+  const disp=modelDisp(model,d);   // 后端补的 display_name 优先（历史下线模型目录里已没有）
+  const titleEl=box.querySelector(".head h2");
+  if(titleEl) titleEl.textContent=disp+" · 消耗分布";
   if(!d||!(d.by_account||[]).length){
-    b.innerHTML='<div class="uload">这天没有 '+esc(model)+' 的请求记录。</div>';
+    b.innerHTML='<div class="uload">这天没有 '+esc(disp)+' 的请求记录。</div>';
     return;
   }
   const th=swTheme();
@@ -2901,7 +2946,7 @@ async function modelBreakdownDialog(model,label,day){
   b.innerHTML=`
     <div class="mb-summary">${d.requests} 次请求 · ${d.credit_known?esc(creditText(d.credit))+" 积分":"积分未知"} · ${esc(tokText(d.tokens))} token</div>
     <div class="sub2">按账号</div><div class="mb-chart" id="mbAcct"></div>
-    <div class="sub2">按时间段（24 小时）</div><div class="mb-chart" id="mbHour"></div>
+    <div class="sub2">按时间段</div><div class="mb-chart" id="mbHour"></div>
     <div class="mb-foot"><button type="button" class="btn secondary" id="mbCloseBtn">关闭</button></div>`;
   const cbtn=box.querySelector("#mbCloseBtn"); if(cbtn) cbtn.onclick=mbClose;
   const acc=d.by_account||[], hrs=d.by_hour||[];
@@ -2910,11 +2955,18 @@ async function modelBreakdownDialog(model,label,day){
     MB_CHART_ACCT=echarts.init(acctEl,th.dark?"dark":null);
     MB_CHART_ACCT.setOption({
       backgroundColor:"transparent",
-      grid:{left:74,right:24,top:12,bottom:20,containLabel:false},
+      /* R2.67：账号名遮挡——旧版 grid.left=74 是固定值，账号名（如 <掩码账号>
+         或带中文昵称）比 74px 宽时被左侧坐标标签裁掉。改 containLabel:true 让
+         ECharts 按实际标签宽度自动预留左边距；标签再长也按 12 字符截断，完整名
+         保留在 tooltip，保证「看得全 + 不遮挡」。 */
+      grid:{left:8,right:28,top:12,bottom:20,containLabel:true},
       tooltip:{trigger:"axis",axisPointer:{type:"shadow"},
         formatter:p=>{const a=acc[p[0].dataIndex]||{};return esc(dispLabel(a.label||""))+"<br>"+mname+" "+mfmt(p[0].value)+(a.requests!=null?" · "+a.requests+" 次":"");}},
       xAxis:{type:"value",axisLine:{lineStyle:{color:th.grid}},splitLine:{lineStyle:{color:th.grid}},axisLabel:{color:th.sub}},
-      yAxis:{type:"category",data:acc.map(a=>dispLabel(a.label)),axisLine:{lineStyle:{color:th.grid}},axisLabel:{color:th.sub}},
+      yAxis:{type:"category",data:acc.map(a=>dispLabel(a.label)),
+        axisLine:{lineStyle:{color:th.grid}},
+        axisLabel:{color:th.sub,width:96,overflow:"truncate",
+          formatter:v=>String(v).length>13?String(v).slice(0,12)+"…":v}},
       series:[{type:"bar",data:acc.map(a=>a[field]),itemStyle:{color:"#0A62C4",borderRadius:[0,4,4,0]},barMaxWidth:18,
         label:{show:true,position:"right",color:th.text,formatter:p=>mfmt(p.value)}}],
     });
@@ -3002,7 +3054,7 @@ function bindUsage(host,label,day){
   };
 }
 
-/* P41：内部唯一键带平台前缀（qoder:<账号>），显示时去掉——
+/* P41：内部唯一键带平台前缀（qoder:<掩码>），显示时去掉——
    左侧平台标签已经能区分，页面上再带前缀反而看不懂。 */
 /* 显示名映射：底层 label（凭据文件名/DB 唯一键/快照 key）保持不变，
    只在展示层把 CLI username 换回旧日报里的手机号掩码，和签到系统
@@ -3018,6 +3070,22 @@ function dispLabel(l){
   // 11 位手机号自动掩码（新增账号零登记）
   if(/^1\d{10}$/.test(s)) return s.slice(0,3)+"****"+s.slice(-4);
   return s;
+}
+
+/* R2.66/67：模型显示名唯一口径 —— 与账号的 dispLabel 同一思路：
+   底层 model id（hunyuan-chat）是 DB/API/调度的唯一键，绝不改写；
+   目录里的 name（Hunyuan-Turbos）才是给人看的。所有展示点统一走 modelDisp()，
+   不再出现「同一模型两种名字」。映射从 /model-names 一次性取，未命中原样显示。
+   R2.67：可选 row 参数——后端 usage API 会为历史/已下线模型补 display_name
+   （目录里已没有时），作为映射表的补充，避免历史模型露出原始 id。 */
+let MODEL_NAMES={};
+async function loadModelNames(){
+  try{ const d=await getJSON("model-names"); if(d&&d.names) MODEL_NAMES=d.names; }
+  catch(e){ /* 取不到就用 id 原样显示，不影响页面 */ }
+}
+function modelDisp(id,row){
+  const k=String(id||"");
+  return (row&&row.display_name)||MODEL_NAMES[k]||k;
 }
 /* R2.46：凭据**文件名**的 stem 也是内部 label（<主账号>.info / <昵称>.qoder.json）。
    账号行标题早过了 dispLabel，但展开区「凭据→文件」直接显示 filename，
@@ -3766,7 +3834,7 @@ function importDialog(opts){
         ov.classList.remove("show"); box.classList.remove("wide"); box.innerHTML="";
         // R2.39：扫的是已存在账号 → 提示「已更新登录状态」而非「已添加」。
         const acc=r.account||{};
-        // 账号名一律过 dispLabel：底层 label 是内部标签，
+        // 账号名一律过 dispLabel：底层 label（如「主号」）是内部标签，
         // 展示必须是手机号掩码，别把「主号」露出去。
         const shown=dispLabel(acc.label||"账号");
         // R2.41：导入后端会实测 token。没通过就别再说「已更新登录状态」——
@@ -4599,7 +4667,9 @@ function bindSecurity(){
 let SW={segs:[],view:"recent",timer:null,idx:0,chart:null,bound:false,filter:"free",hidden:0,
   range:0};   // R2.28：时间轴范围（秒）：0=全部 / 300=近5分钟 / 3600=近1小时
 
-function swName(s){ return (s.account?dispLabel(s.account):"—")+" · "+(s.model||"—"); }
+/* R2.66：模型名统一走 display_name（hunyuan-chat → Hunyuan-Turbos）。
+   swLabel() 同时是时间轴的 row key，这里改一处即可保证图表/文字明细/回放全部一致。 */
+function swName(s){ return (s.account?dispLabel(s.account):"—")+" · "+(s.model?modelDisp(s.model):"—"); }
 /* R1.2：平台角标前缀 —— canvas 里塞不进 HTML 角标，用「WB 」/「QD 」前缀实现同样的
    一眼可辨效果（颜色也按平台固定，悬停 tooltip 里给全称）。 */
 function swPlatTag(s){
@@ -4607,6 +4677,23 @@ function swPlatTag(s){
   return p==="workbuddy"?"WB ":(p==="qoder"?"QD ":"");
 }
 function swLabel(s){ return swPlatTag(s)+swName(s); }
+/* R2.66：把调度 reason 里的「会话亲和」段渲染成带颜色的 chip + 解释文案。
+   reason 是后端落库的纯文本、用「→」分段；命中=绿、未用=琥珀、回退=灰。
+   用户据此一眼看出这次到底走没走亲和，以及为何仍可能切账号/切模型。 */
+function fmtReasonHTML(reason){
+  const parts=String(reason||"").split("→");
+  return parts.map(p=>{
+    const t=p.trim();
+    if(t.startsWith("会话亲和")){
+      let cls="swaff-skip", tag="亲和未用";
+      if(t.includes("命中")){ cls="swaff-hit"; tag="亲和命中"; }
+      else if(t.includes("回退")){ cls="swaff-fallback"; tag="亲和回退"; }
+      const desc=t.replace(/^会话亲和[：:]?\s*/,"");
+      return `<span class="swaff ${cls}" title="${esc(t)}">${tag}</span><span style="color:var(--label-3)">${esc(desc)}</span>`;
+    }
+    return esc(p);
+  }).join("→");
+}
 /* R1.4：免费池 / 付费池 —— 按**模型粒度**判定，不是按单次扣费。
    免费池 = costmodel.robust_free 判定的真免费模型（线上只有 hy4flash-free）；
    扣费模型（哪怕短请求偶尔免费）都属于付费池。用户拍板：扣了费就不是免费模型。 */
@@ -4713,7 +4800,7 @@ function switchHistoryHTML(segs){
           :'<span class="pill tier-low" title="low · 低成本档">LOW</span>';
         return `<div class="swrow"><div class="swmain"><div class="swtitle">${src} <b>${esc(swLabel(s))}</b> ${tier}<span class="swtier t-${swInFreePool(s)?"free":"paid"}">${swPoolText(s)}</span></div>
           <div class="swsub">${fmtShort(s.first_at)} · ${s.requests} 次${bad}${s.credit!=null&&s.credit>0?(" · 扣 "+num(s.credit)+" 积分"):""}</div>
-          <div class="swreason">${esc(reason)}</div></div></div>`;
+          <div class="swreason">${fmtReasonHTML(reason)}</div></div></div>`;
       }).join("")}</div>
     </details></div>`;
 }
@@ -4829,7 +4916,7 @@ function swDrawRecent(){
   const el=document.getElementById("swRecentList"); if(!el) return;
   const segs=SW.segs||[];
   if(!segs.length){ patchDOM(el,'<div class="empty" style="padding:14px">还没有调用记录</div>'); return; }
-  // R2.19：按「平台 · 账号 · 模型」聚合——用户要看到「WB 明月 hy4flash-free」，
+  // R2.19：按「平台 · 账号 · 模型」聚合——用户要看到「WB <账号> hy4flash-free」，
   // 之前按「平台·模型」合并把账号抹掉了。账号用 dispLabel 掩码，和账号页一致。
   const agg=new Map();
   for(const s of segs){
@@ -4871,7 +4958,7 @@ function swDrawRecent(){
       <div class="swrecent-name">
         <span style="color:${platColor};font-weight:600;font-size:11px;flex:none">${plat}</span>
         ${acctDisp?`<span class="swrecent-acct" title="${esc(a.account)}">${esc(acctDisp)}</span>`:""}
-        <b class="${a.high?"m-high":"m-low"}">${esc(a.model||"—")}</b>${tier}
+        <b class="${a.high?"m-high":"m-low"}" title="${esc(a.model||"")}">${esc(a.model?modelDisp(a.model):"—")}</b>${tier}
       </div>
       <div class="swrecent-stat">
         <b>${a.requests} 次</b>
@@ -5128,7 +5215,7 @@ function reqRowsHTML(items){
       ?'<span class="pill tier-high" title="high · 高质量档">HIGH</span>'
       :'<span class="pill tier-low" title="low · 低成本档">LOW</span>';
     h+=`<div class="row"><div class="rmain">
-      <div class="rtitle"><span class="dotst ${st}"></span>${tier}${esc(x.model_name||"—")}${
+      <div class="rtitle"><span class="dotst ${st}"></span>${tier}${esc(x.model_name?modelDisp(x.model_name):"—")}${
         x.account_label?`${platBadge(x.platform)}<span class="pill plain">${esc(dispLabel(x.account_label))}</span>`:""}</div>
       <div class="rsub">${fmtShort(x.created_at)} · Token 估 ${esc(x.token_estimate)} · ${esc(charge)}</div>
       ${x.error?`<div class="rsub wrap" style="color:var(--err)">${esc(errText(x.error).slice(0,140))}</div>`:""}
@@ -5778,7 +5865,7 @@ function bindSchedule(){
     const old=hb.textContent; hb.textContent="探测中…";
     try{
       const r=await postJSON("/admin/api/probe/health",{});
-      toast(r&&r.ok?`链路正常（${r.model}，扣费 ${r.credit??"未知"}）`:`探测失败：${r&&r.error||"未知"}`);
+      toast(r&&r.ok?`链路正常（${r.model?modelDisp(r.model):"—"}，扣费 ${r.credit??"未知"}）`:`探测失败：${r&&r.error||"未知"}`);
     }catch(e){ toast("探测请求失败："+(e.message||e),"err"); }
     finally{ hb.disabled=false; hb.textContent=old; }
   });
@@ -6327,6 +6414,8 @@ function armLive(){
 }
 (async function init(){
   await loadConfig();
+  // R2.66：模型显示名映射预取一次，所有 tab 的展示点共用（不阻塞首屏太久）。
+  await loadModelNames();
   document.addEventListener("visibilitychange",()=>{
     if(document.hidden){ if(LIVE.timer){clearInterval(LIVE.timer);LIVE.timer=null;} }
     else armLive();

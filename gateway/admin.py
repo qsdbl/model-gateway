@@ -260,6 +260,52 @@ def _live_models() -> list[dict]:
     return items
 
 
+def _model_display_names() -> dict[str, str]:
+    """R2.67：model_name → display_name 的唯一口径（人类可读名）。
+
+    模型分布/用量统计里的真实 id（hy4std）和模型页展示名（Hy4）是同一个模型，
+    用户要求全站只显示一个名字。这个映射供 usage/day、usage/model-breakdown
+    在后端直接补 display_name 字段——不能靠前端 M.items：那个只在 models tab
+    加载，账号 tab 的用量汇总打开时 M.items 是空的，hy4std 又会露出来。
+
+    数据源优先级：DB models 表 → 上游实时目录（带 60s 缓存，不打网络）→ 兜底原 id。
+    全部只读，不改变任何调度/统计口径。
+    """
+    out: dict[str, str] = {}
+
+    def _put(mid: str | None, disp: str | None) -> None:
+        if mid and disp:
+            out.setdefault(str(mid).strip().lower(), str(disp).strip())
+
+    # ① 上游目录（两个 catalog 都自带 60s 缓存，正常不会额外打网络）
+    for mod in ("workbuddy_upstream", "qoder_upstream"):
+        try:
+            from importlib import import_module
+            for m in import_module("." + mod, "gateway").catalog():
+                _put(m.get("model_name"), m.get("display_name"))
+        except Exception:
+            pass
+    # ② models 表 raw JSON 兜底（目录暂时拉不到时历史快照仍可取）
+    try:
+        import json as _json
+        for r in store.list_models():
+            raw = r.get("raw")
+            disp = None
+            if raw:
+                try:
+                    obj = _json.loads(raw) if isinstance(raw, str) else raw
+                    disp = obj.get("display_name") or obj.get("name")
+                except Exception:
+                    pass
+            _put(r.get("model_name"), disp)
+    except Exception:
+        pass
+    # ③ 后台已加载过的 live 缓存兜底
+    for m in (_live_models_cache.get("rows") or []):
+        _put(m.get("model_name"), m.get("display_name"))
+    return out
+
+
 def _high_model_items() -> list[dict]:
     """high 档模型清单——high 能调用的**所有**模型都列出，点哪个切哪个。
 
@@ -737,10 +783,18 @@ async def api_usage_day(request: Request) -> dict:
     if day and len(day) != 10:
         raise HTTPException(status_code=400, detail="date must be YYYY-MM-DD")
     model = (request.query_params.get("model") or "").strip() or None
-    # R1.1：__all__ = 全账号汇总；历史 personal-agent 归入 low 在 store 层处理。
+    # R1.1：__all__ = 全账号汇总；档位过滤口径见 store._usage_model_filter。
     acct = None if label == "__all__" else label
-    return {"ok": True, "label": label, "model": model or "all",
-            **store.usage_day(acct, day, model)}
+    data = store.usage_day(acct, day, model)
+    # R2.67：给模型分布补 display_name（Hy4），让账号 tab 也能显示唯一名字。
+    # 不能靠前端 M.items——那个只在 models tab 加载，账号 tab 打开时是空的。
+    names = _model_display_names()
+    for m in data.get("models", []):
+        m["display_name"] = names.get(str(m.get("name", "")).lower(), m.get("name"))
+    for h in data.get("hours", []):
+        for m in h.get("models", []):
+            m["display_name"] = names.get(str(m.get("name", "")).lower(), m.get("name"))
+    return {"ok": True, "label": label, "model": model or "all", **data}
 
 
 @admin.get("/usage/hour")
@@ -793,7 +847,10 @@ async def api_usage_model_breakdown(request: Request) -> dict:
     if day and len(day) != 10:
         raise HTTPException(status_code=400, detail="date must be YYYY-MM-DD")
     acct = None if label in ("", "__all__") else label
-    return {"ok": True, **store.usage_model_breakdown(model, day, acct)}
+    data = store.usage_model_breakdown(model, day, acct)
+    # R2.67：弹窗标题也用唯一显示名，避免一处 Hy4 一处 hy4std
+    data["display_name"] = _model_display_names().get(str(model).lower(), model)
+    return {"ok": True, **data}
 
 
 # ---------- 扫码添加账号（P27） ----------
@@ -1016,7 +1073,7 @@ async def api_remove_account(request: Request) -> dict:
         cred_dir = Path(__file__).resolve().parent.parent / cred_dir
     candidates = [cred_dir / f"{label}.info"]
     if platform == "qoder":
-        # qoder:<账号> → 凭据文件用裸标签 <账号>.qoder.json
+        # qoder:<掩码> → 凭据文件用裸标签 <掩码>.qoder.json
         bare = label.split(":", 1)[1] if ":" in label else label
         candidates.append(cred_dir / f"{bare}.qoder.json")
     for path in candidates:
@@ -1099,6 +1156,36 @@ def _recent_schedule_view(recent: dict) -> dict:
         it["cooldown_until"] = float(cd["until_at"]) if cd and cd.get("until_at") else None
         it["unavailable_reason"] = (cd.get("reason") or "")[:120] if cd else ""
     return recent
+
+
+@admin.get("/model-names")
+async def api_model_names(request: Request) -> dict:
+    """R2.66：真实模型 id → 显示名（唯一映射，供前端所有展示点统一用）。
+
+    `hunyuan-chat` 这类 id 是底层唯一键（DB/API/调度全靠它，绝不改写），
+    目录里的 `name`（如 Hunyuan-Turbos）才是给人看的显示名。前端一次性取这张表，
+    所有展示位置走同一个 modelDisp()，不再出现「同一模型两种名字」。
+    取不到目录时返回空表——前端原样显示 id，不会报错。
+    """
+    require_admin_token(request)
+    names: dict[str, str] = {}
+    try:
+        from .workbuddy_upstream import catalog as wb_catalog
+        for m in wb_catalog():
+            mid = m.get("model_name")
+            if mid:
+                names[str(mid)] = str(m.get("display_name") or mid)
+    except Exception:
+        pass
+    try:
+        from . import qoder_upstream as qu
+        for m in qu.catalog():
+            mid = m.get("model_name")
+            if mid:
+                names.setdefault(str(mid), str(m.get("display_name") or mid))
+    except Exception:
+        pass
+    return {"ok": True, "names": names}
 
 
 @admin.get("/models")

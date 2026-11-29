@@ -689,11 +689,9 @@ def build_plan(
     # R2.65：账号亲和。只在主排序键（模型/平台/免费档/成本）相同的候选之间把
     # 会话绑定的账号提到前面——绝不跨档位、绝不破坏置顶/免费优先。
     # 亲和账号已不在候选池（冷却/余额不足/停用）时这里自然不命中，自动回退别的号。
+    # R2.66：note 移到排序后再写——旧版只要有亲和账号在池里就写「会话亲和：X」，
+    # 用户看不出它到底有没有真用上。排序后按 top 是否=亲和账号精确说明。
     aff = affinity_label if affinity_label else None
-    if aff:
-        aff_hits = [c for c in pool2 if c.account_label == aff]
-        if aff_hits:
-            notes.append("会话亲和：" + _plain_account(aff))
 
     order_idx = {m: i for i, m in enumerate(model_order)}
     # P44：平台优先级。Qoder 积分和 WorkBuddy 积分不是同一种货币，**不互比**。
@@ -742,6 +740,24 @@ def build_plan(
 
     ordered = sorted(pool2, key=sort_key)
 
+    # R2.66：亲和说明放在排序后，精确告诉用户「用上没」——之前只看得到
+    # 「会话亲和：X」却并不知道最终走没走 X，仍切号切模型时一头雾水。
+    # 三种情况：
+    #   1) top 就是亲和账号          → 命中（确实固定到该账号）
+    #   2) 亲和账号在池里但没排第一  → 被置顶/免费档/平台顺序压过，高优先级规则赢
+    #   3) 亲和账号不在池里          → 冷却/余额不足/停用，已回退别的账号
+    if aff:
+        aff_in_pool = any(c.account_label == aff for c in pool2)
+        aff_is_top = bool(ordered and ordered[0].account_label == aff)
+        if aff_is_top:
+            notes.append("会话亲和：命中，" + _plain_account(aff) + " 已固定")
+        elif aff_in_pool:
+            notes.append("会话亲和：未用，" + _plain_account(aff)
+                         + " 被更高优先级规则（置顶/免费档/平台顺序）盖过")
+        else:
+            notes.append("会话亲和：回退，" + _plain_account(aff)
+                         + " 当前不可用（冷却/余额不足/停用）")
+
     reason = " → ".join(notes) if notes else ("high 按模型优先级" if is_high else "auto")
     if ordered:
         top = ordered[0]
@@ -753,7 +769,11 @@ def build_plan(
         )
         # R2.50：reason 会原样进扣费邮件「为何选它」，必须用显示名，
         # 不能把「主号」这类内部 label 泄露给用户（此前只脱敏了「账号」字段）。
-        reason += f" → {top.model_name}@{_plain_account(top.account_label)}（{cost_text}）"
+        # R2.66：模型也统一显示名（hunyuan-chat → Hunyuan-Turbos），真实 id 仍在
+        # Candidate.model_name / data-* 里，排障与操作不受影响。
+        from .display import display_model
+        reason += (f" → {display_model(top.model_name)}@{_plain_account(top.account_label)}"
+                   f"（{cost_text}）")
     return Plan(candidates=ordered, rejected=rejected, reason=reason, notes=notes)
 
 

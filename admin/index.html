@@ -3077,8 +3077,8 @@ function bindUsage(host,label,day){
 /* P41：内部唯一键带平台前缀（qoder:<掩码>），显示时去掉——
    左侧平台标签已经能区分，页面上再带前缀反而看不懂。 */
 /* 显示名映射：底层 label（凭据文件名/DB 唯一键/快照 key）保持不变，
-   只在展示层把 CLI username 换回旧日报里的手机号掩码，和签到系统
-   /opt/qoder-signin/daily_report.py 的 DISPLAY_NAME 同一套值。
+   只在展示层把 CLI username 换回旧日报里的手机号掩码，和签到日报的
+   DISPLAY_NAME 同一套值。
    账号 tab / 切换历史 / 请求列表都走这个函数，口径统一。 */
 /* R1.2：账号显示名唯一口径 —— 与 gateway/display.py 的 DISPLAY_ALIAS 保持同一张表。
    内部标签必须显示成手机号掩码，不能原样露出（用户已三次指出）。

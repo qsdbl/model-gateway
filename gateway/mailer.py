@@ -142,7 +142,7 @@ def _esc(value: str) -> str:
     )
 
 
-# ── 版式：整段照抄签到日报 /opt/qoder-signin/daily_report.py::build_email_html ──
+# ── 版式：整段照抄签到日报 daily_report.py::build_email_html ──
 # 为什么这次是「抄」而不是「照着做」：之前两版都是我自己另起一套（table 布局、
 # 灰底页、kicker 小标签），在真实收件箱里和签到日报并排一看就不一样。既然那封
 # 用户天天看、认可，就把它那 6 个数值级别的东西原样搬过来：

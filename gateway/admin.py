@@ -1273,15 +1273,20 @@ async def api_models(request: Request) -> dict:
                 "mode": mode, "enabled_models": _enabled_model_items(mode),
                 "manual_model": _current_manual_model(mode)}
     items = []
+    # R2.69：DB 分支（mock / 目录暂时拉不到时）原先 display_name 硬填 model_name，
+    # 把 models 表 raw 里已存的真实显示名盖掉——模型 tab 就露出 hunyuan-chat 而不是
+    # Hunyuan-Turbos。统一走 display_name 唯一口径映射表（与账号 tab/modelDisp 同源）。
+    name_map = _model_display_names()
     for r in rows:
         promo = r["promotion_until"]
         promo_status = "—"
         if promo is not None:
             promo_status = "生效中" if promo > now else "已过期"
+        mid = r["model_name"]
         items.append({
             "platform": r["platform"],
-            "model_name": r["model_name"],
-            "display_name": r["model_name"],
+            "model_name": mid,
+            "display_name": name_map.get(str(mid).lower(), mid),
             "public_name": r["public_name"],
             "is_free": (None if r["is_free"] is None else bool(r["is_free"])),
             "price_factor": r["price_factor"],        # 目录倍率（非扣费）

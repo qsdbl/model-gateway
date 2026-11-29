@@ -1733,7 +1733,11 @@ async function load(p){
 
 /* ==================== 模型 ==================== */
 /* R2.51：模型页有 low / high 两个档位 tab，各自看本档当前调度。默认 low。 */
-const M={q:"",scope:"rec",mode:"low",open:new Set(),items:[],active:null,activeAcc:null,blocked:null,manualModel:null,recentSchedule:null,enabledModels:[]};
+/* R2.69：默认 scope 从「常用」改「全部」——「常用」按 WorkBuddy 客户端下拉名单过滤
+   recommended=false 的模型（如 hunyuan-chat/Hunyuan-Turbos），但调度器根本不看这个标记、
+   照样会调用它。用户看到账号 tab 在用、模型 tab 却找不到，很合理地质疑「是不是藏起来了」。
+   默认全量可见；「常用」保留为可手动切回的精简视图。 */
+const M={q:"",scope:"all",mode:"low",open:new Set(),items:[],active:null,activeAcc:null,blocked:null,manualModel:null,recentSchedule:null,enabledModels:[]};
 
 function groupOf(x){
   if(x.kind&&x.kind!=="chat") return "gen";
@@ -1761,7 +1765,9 @@ function defaultOpen(scope){
   if(scope==="rec") return ["free","low","mid","high"];
   if(scope==="free") return ["free"];
   if(scope==="image") return ["free","low"];
-  return ["free","low"];
+  /* R2.69：「全部」视图要真的全展开——hunyuan-chat 这类未标推荐的模型落在
+     unpriced/gen 分组，只展开 free/low 时它们仍藏在折叠组里，用户照样看不到。 */
+  return ["free","low","mid","high","unpriced","gen"];
 }
 
 function renderModels(items,activeAcc,recentSchedule,blocked,manualModel,mode,enabledModels){
@@ -1810,7 +1816,7 @@ function renderModels(items,activeAcc,recentSchedule,blocked,manualModel,mode,en
   document.querySelectorAll("#modelModeSeg [data-mm]").forEach(b=>b.onclick=async()=>{
     const m=b.dataset.mm;
     if(m===M.mode) return;
-    M.mode=m; M.q=""; M.scope="rec";
+    M.mode=m; M.q=""; M.scope="all";
     await load("models");
   });
   const resetBtn=document.getElementById("resetModelPin");
@@ -2928,8 +2934,11 @@ function mbClose(){
 async function modelBreakdownDialog(model,label,day,mbMetric){
   const ov=document.getElementById("overlay"), box=document.getElementById("alert");
   box.className="alert wide mb-dialog";
-  box.innerHTML=`<div class="head"><h2>${esc(modelDisp(model))} · 消耗分布</h2>
-    <div class="msg">${esc(dayLabelSafe(day))} · ${label&&label!=="__all__"?esc(dispLabel(label)):"全部账号"}</div></div>
+  /* R2.69：标题直接点明当前指标（请求数/积分/Token），不再写泛泛的「消耗分布」——
+     弹窗已跟随主图指标切换，标题必须同步，否则用户不知道图上数字是什么口径。
+     副标题的「今天 · 全部账号」是冗余信息（模型分布行本来就在该账号该天上下文里），去掉。 */
+  const mbMet=METRICS.find(x=>x.k===(mbMetric||US.metric.get(label)||"requests"))||METRICS[0];
+  box.innerHTML=`<div class="head"><h2>${esc(modelDisp(model))} · ${esc(mbMet.n)}</h2></div>
     <div class="mb-body"><div class="uload">加载中…</div></div>`;
   ov.classList.add("show");
   ov.onclick=e=>{ if(e.target===ov) mbClose(); };
@@ -2943,8 +2952,9 @@ async function modelBreakdownDialog(model,label,day,mbMetric){
   }
   const b=box.querySelector(".mb-body"); if(!b) return;
   const disp=modelDisp(model,d);   // 后端补的 display_name 优先（历史下线模型目录里已没有）
+  /* R2.69：后端补显示名后同步标题，指标名保持当前选中项（跟随 mbMetric）。 */
   const titleEl=box.querySelector(".head h2");
-  if(titleEl) titleEl.textContent=disp+" · 消耗分布";
+  if(titleEl) titleEl.textContent=disp+" · "+mbMet.n;
   if(!d||!(d.by_account||[]).length){
     b.innerHTML='<div class="uload">这天没有 '+esc(disp)+' 的请求记录。</div>';
     return;

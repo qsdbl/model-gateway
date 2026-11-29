@@ -126,6 +126,12 @@ def chunk_content_len(chunk: str) -> int:
     return _impl(chunk)
 
 
+def chunk_reasoning_len(chunk: str) -> int:
+    """R2.55：这一帧 delta.reasoning_content 字符数（只观测，不参与判据）。"""
+    from .credit import chunk_reasoning_len as _impl
+    return _impl(chunk)
+
+
 # ---------- P35 换号重试的三个小工具 ----------
 def _is_retryable(reason: str) -> bool:
     from .scheduler import is_retryable
@@ -811,6 +817,8 @@ async def chat_completions(request: Request) -> Any:
                     content_chars = 0                 # 全程累计 delta.content 字符数
                     content_frames = 0                # 带实质 content 的帧数
                     last_content_idx = -1             # 最后一个 content 帧的序号
+                    reasoning_chars = 0               # R2.55：全程累计 reasoning_content 字符数
+                    reasoning_frames = 0              # R2.55：带实质 reasoning 的帧数
                     first_label = ""                  # 首帧标签
                     try:
                         async for chunk in _stream_upstream(payload, cand):
@@ -843,6 +851,11 @@ async def chat_completions(request: Request) -> Any:
                                 content_chars += _clen
                                 content_frames += 1
                                 last_content_idx = frame_idx
+                            # R2.55：思考链统计——区分「思考吐一半断」vs「空转断」。
+                            _rlen = chunk_reasoning_len(chunk)
+                            if _rlen:
+                                reasoning_chars += _rlen
+                                reasoning_frames += 1
                             frame_idx += 1
                             produced = True
                             last_event_at = time.monotonic()
@@ -864,6 +877,7 @@ async def chat_completions(request: Request) -> Any:
                                 f"usage={actual_credit is not None} ptok={real_prompt_tokens is not None} "
                                 f"content_chars={content_chars} content_frames={content_frames} "
                                 f"last_content_idx={last_content_idx} "
+                                f"reasoning_chars={reasoning_chars} reasoning_frames={reasoning_frames} "
                                 f"first={first_label or '(none)'} "
                                 f"tail={'|'.join(frame_diag) or '(none)'} "
                                 f"err={e.reason[:60]}",

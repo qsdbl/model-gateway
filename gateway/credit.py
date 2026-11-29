@@ -154,6 +154,7 @@ def chunk_diag_label(chunk: str) -> str:
     reasons: list[str] = []
     has_content = False
     has_tool = False
+    has_reasoning = False
     if isinstance(choices, list):
         for choice in choices:
             if not isinstance(choice, dict):
@@ -167,8 +168,12 @@ def chunk_diag_label(chunk: str) -> str:
                     has_content = True
                 if delta.get("tool_calls"):
                     has_tool = True
+                if delta.get("reasoning_content"):
+                    has_reasoning = True
     if has_content:
         parts.append("content")
+    if has_reasoning:
+        parts.append("reason")
     if has_tool:
         parts.append("tool")
     if reasons:
@@ -207,4 +212,36 @@ def chunk_content_len(chunk: str) -> int:
             content = delta.get("content")
             if isinstance(content, str):
                 total += len(content)
+    return total
+
+
+def chunk_reasoning_len(chunk: str) -> int:
+    """这一帧 `delta.reasoning_content` 字符数（R2.55 诊断，只观测）。
+
+    hy4flash-free 等带思考模型会先吐几百帧 reasoning_content 再吐正文；此前
+    诊断不识别它，全被压成 `usage+finish=empty`，导致 `total=731 content_chars=0`
+    分不清是「思考吐一半断」还是「空转断」。仅用于日志定位断点，绝不参与判定。
+    """
+    text = chunk.strip()
+    if not text.startswith("data:") or "[DONE]" in text:
+        return 0
+    body = text[5:].strip()
+    try:
+        obj = json.loads(body)
+    except Exception:  # noqa: BLE001
+        return 0
+    if not isinstance(obj, dict):
+        return 0
+    choices = obj.get("choices")
+    if not isinstance(choices, list):
+        return 0
+    total = 0
+    for choice in choices:
+        if not isinstance(choice, dict):
+            continue
+        delta = choice.get("delta") or choice.get("message") or {}
+        if isinstance(delta, dict):
+            reason = delta.get("reasoning_content")
+            if isinstance(reason, str):
+                total += len(reason)
     return total

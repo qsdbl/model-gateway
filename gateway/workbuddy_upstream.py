@@ -196,8 +196,13 @@ def _stable_id(uid: str, purpose: str) -> str:
     return hashlib.sha256(f"wb2a:{purpose}:{uid}".encode()).hexdigest()[:18]
 
 
-def _headers(token: str, uid: str) -> dict[str, str]:
-    """按 ChinaCPA workbuddy.go 的 chatHeaders + commonHeaders 构造（已实测 200）。"""
+def _headers(token: str, uid: str, conversation_id: str | None = None) -> dict[str, str]:
+    """按 ChinaCPA workbuddy.go 的 chatHeaders + commonHeaders 构造（已实测 200）。
+
+    R2.74：`conversation_id` 给定则固定为上游 X-Conversation-ID——上游 prompt cache
+    按会话头分组（2026-11-30 A/B 实测：固定头第二次起 cached=2624/2710≈97%，
+    随机会话头三次全 0）。不传才随机（兼容探针/测试/无会话身份的匿名请求）。
+    """
     h = {
         "Authorization": f"Bearer {token}",
         "X-User-Id": uid,
@@ -217,10 +222,11 @@ def _headers(token: str, uid: str) -> dict[str, str]:
         "X-Machine-ID": _stable_id(uid, "machine"),
         "X-Session-ID": _stable_id(uid, "session"),
     }
-    # 会话头族：每次请求生成随机 msg id（32 hex），与 ChinaCPA 一致
+    # 会话头族：msg id 仍每次随机（不参与缓存分组），与 ChinaCPA 一致。
+    # X-Conversation-ID 是缓存分组键：给定固定值则复用，否则随机（旧行为）。
     msg = secrets.token_hex(16)
     h.update({
-        "X-Conversation-ID": secrets.token_hex(16),
+        "X-Conversation-ID": conversation_id or secrets.token_hex(16),
         "X-Conversation-Request-ID": msg,
         "X-Conversation-Message-ID": msg,
         "X-Request-ID": msg,
@@ -522,13 +528,31 @@ def account_meta(label: str | None = None) -> dict[str, Any] | None:
         return None
 
 
+def _conversation_id() -> str | None:
+    """从会话亲和键派生稳定的上游 X-Conversation-ID（R2.74）。
+
+    复用 affinity 的会话键（客户端 id 优先 → API key 哈希兜底），保证
+    「同会话固定头、不同会话隔离」。hash 而非直接用原文：affinity 键带
+    `s:`/`k:` 前缀、最长 200 字符，不适合当 header；sha256 前 32 位稳定
+    且不泄露客户端原始 id / 凭据。无会话身份（匿名）返回 None → 随机头。
+    """
+    try:
+        from . import affinity as _aff
+        key = _aff.current_key()
+    except Exception:
+        return None
+    if not key:
+        return None
+    return "gw" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+
+
 def _open_stream(payload: dict[str, Any], model: str | None = None):
     token, uid = _load_credential()
     body = build_upstream_body(payload, model=model)
     req = urllib.request.Request(
         BASE_URL + "/v2/chat/completions",
         data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-        headers=_headers(token, uid), method="POST",
+        headers=_headers(token, uid, conversation_id=_conversation_id()), method="POST",
     )
     try:
         return urllib.request.urlopen(req, timeout=settings.upstream_timeout)

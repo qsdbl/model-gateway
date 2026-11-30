@@ -331,10 +331,11 @@ async def responses_endpoint(request: Request) -> Any:
     use_mode(_mode)
 
     # R2.65：会话亲和（与 chat 端点同一口径）——客户端显式会话 id 优先。
+    # R2.76：键里拼入模式（low/high），与 chat 端点完全同口径，避免跨档位串锁。
     aff_key = ""
     try:
         from . import affinity as _aff
-        aff_key = _aff.extract_session_key(request.headers, payload)
+        aff_key = _aff.scoped_key(_aff.extract_session_key(request.headers, payload), _mode)
         _aff.use_key(aff_key)
     except Exception:
         pass

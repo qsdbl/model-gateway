@@ -640,13 +640,16 @@ async def chat_completions(request: Request) -> Any:
     payload = _validate_chat_payload(body)
     stream = bool(payload.get("stream", False))
     # R1：本次模式写入 contextvar，调度与响应回写都读它（每请求独立 task，天然隔离）。
-    mode_token = use_mode(settings.mode_of(payload["model"]) or "low")
+    mode = settings.mode_of(payload["model"]) or "low"
+    mode_token = use_mode(mode)
     # R2.65：会话亲和的会话键——客户端显式会话 id 优先，其次 API key 哈希。
-    # 显式存局部变量（流式异步生成器会捕获它），contextvar 供同步 build_plan 读。
+    # R2.76：键里拼入模式（low/high），同一会话切档位时各自独立锁定，避免 low
+    # 被 high 的付费组合拖走。显式存局部变量（流式异步生成器会捕获它），
+    # contextvar 供同步 build_plan 读。
     aff_key = ""
     try:
         from . import affinity as _aff
-        aff_key = _aff.extract_session_key(request.headers, body)
+        aff_key = _aff.scoped_key(_aff.extract_session_key(request.headers, body), mode)
         _aff.use_key(aff_key)
     except Exception:
         pass

@@ -532,9 +532,11 @@ def _conversation_id() -> str | None:
     """从会话亲和键派生稳定的上游 X-Conversation-ID（R2.74）。
 
     复用 affinity 的会话键（客户端 id 优先 → API key 哈希兜底），保证
-    「同会话固定头、不同会话隔离」。hash 而非直接用原文：affinity 键带
-    `s:`/`k:` 前缀、最长 200 字符，不适合当 header；sha256 前 32 位稳定
-    且不泄露客户端原始 id / 凭据。无会话身份（匿名）返回 None → 随机头。
+    「同会话固定头、不同会话隔离」。R2.76 起会话键含模式（``base|low/high``），
+    因此同一客户端的 low/high 得到不同会话头——模型权重不同，缓存本就不通用，
+    分开反而避免误用。hash 而非直接用原文：affinity 键带 `s:`/`k:` 前缀、
+    最长 200 字符，不适合当 header；sha256 前 32 位稳定且不泄露客户端原始 id /
+    凭据。无会话身份（匿名）返回 None → 随机头。
     """
     try:
         from . import affinity as _aff

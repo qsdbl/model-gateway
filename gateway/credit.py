@@ -293,3 +293,48 @@ def chunk_reasoning_len(chunk: str) -> int:
             if isinstance(reason, str):
                 total += len(reason)
     return total
+
+
+def chunk_has_content(chunk: str) -> bool:
+    """这一帧是否含**实质产出**（content / reasoning_content / tool_calls）。
+
+    R2.77：换号重试的 `produced` 判据专用。此前 app.py 无条件把任何帧都算
+    "已产出"，而 `:heartbeat` 心跳帧（R2.17 透传）也是一帧——上游在预热阶段
+    发个心跳就 reset 时，心跳把 produced 置成 True，导致换号重试被跳过直接
+    报错（48h 102 条断流里 79 条首帧就是心跳）。
+
+    判据口径：只有正文 / 思考链 / 工具调用算"已吐给客户端，收不回来"；
+    心跳、纯 usage、finish-only、[DONE] 都不算——这些帧出现后再断流，
+    客户端还没看到任何实质内容，可以安全换号重试。
+
+    保持红线：**真吐了内容（含思考链）再断流仍不算可换号**——半截内容收不回来，
+    换号只会拼出两段不相干的回答。
+    """
+    text = chunk.strip()
+    if not text.startswith("data:") or "[DONE]" in text:
+        return False
+    body = text[5:].strip()
+    try:
+        obj = json.loads(body)
+    except Exception:  # noqa: BLE001
+        return False
+    if not isinstance(obj, dict):
+        return False
+    choices = obj.get("choices")
+    if not isinstance(choices, list):
+        return False
+    for choice in choices:
+        if not isinstance(choice, dict):
+            continue
+        delta = choice.get("delta") or choice.get("message") or {}
+        if not isinstance(delta, dict):
+            continue
+        content = delta.get("content")
+        if isinstance(content, str) and content:
+            return True
+        reason = delta.get("reasoning_content")
+        if isinstance(reason, str) and reason:
+            return True
+        if delta.get("tool_calls"):
+            return True
+    return False

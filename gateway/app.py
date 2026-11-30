@@ -138,6 +138,17 @@ def chunk_reasoning_len(chunk: str) -> int:
     return _impl(chunk)
 
 
+def chunk_has_content(chunk: str) -> bool:
+    """R2.77：这一帧是否含实质产出（content/reasoning/tool_calls）。
+
+    心跳/usage/finish-only/[DONE] 都返回 False——它们的出现不代表内容已吐给
+    客户端，断流时仍可安全换号重试。详见 credit.chunk_has_content。
+    """
+    from .credit import chunk_has_content as _impl
+    return _impl(chunk)
+
+
+
 # ---------- P35 换号重试的三个小工具 ----------
 def _is_retryable(reason: str) -> bool:
     from .scheduler import is_retryable
@@ -903,7 +914,13 @@ async def chat_completions(request: Request) -> Any:
                                 reasoning_chars += _rlen
                                 reasoning_frames += 1
                             frame_idx += 1
-                            produced = True
+                            # R2.77：只有实质内容帧才算 produced。此前无条件置 True，
+                            # 心跳帧（:heartbeat，R2.17 透传）也把 produced 设真，
+                            # 导致「首帧心跳后 reset」的请求跳过换号重试直接报错
+                            # （48h 102 条断流 79 条首帧是心跳）。真吐了内容再断流
+                            # 仍保持 produced=True → 不换号（半截内容收不回来）。
+                            if chunk_has_content(chunk):
+                                produced = True
                             last_event_at = time.monotonic()
                             yield chunk
                         else:

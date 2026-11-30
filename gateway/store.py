@@ -336,6 +336,10 @@ class Store:
         req_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(requests)")}
         if "prompt_tokens" not in req_cols:
             self._conn.execute("ALTER TABLE requests ADD COLUMN prompt_tokens INTEGER")
+        # R2.75：本次命中 prompt cache 的输入 token 数（上游 usage 给的真实值）。
+        # NULL=上游没给/老数据；0=真实没命中；>0=命中。语义不同，别把 NULL 当 0。
+        if "cached_tokens" not in req_cols:
+            self._conn.execute("ALTER TABLE requests ADD COLUMN cached_tokens INTEGER")
         # R2.20/R2.33：额度监控表列迁移。旧库的 quota_snapshots 缺列会报
         # "table quota_snapshots has no column named claim_active"（08:20 实测踩到）。
         # 原写法 `if quota_cols and ...` 依赖表已存在；改成按 columns 定义表驱动、
@@ -417,6 +421,7 @@ class Store:
         price_factor: float | None = None,
         actual_credit: float | None = None,
         prompt_tokens: int | None = None,
+        cached_tokens: int | None = None,
     ) -> None:
         with self._tx() as c:
             # R2.22：路由字段（platform/model_name/account_label/choose_reason）用
@@ -428,12 +433,12 @@ class Store:
                      account_label=COALESCE(?,account_label),
                      choose_reason=COALESCE(?,choose_reason),
                      error=?, latency_ms=?, token_estimate=?,
-                     price_factor=?, actual_credit=?, prompt_tokens=?
+                     price_factor=?, actual_credit=?, prompt_tokens=?, cached_tokens=?
                    WHERE id=?""",
                 (
                     status, platform, model_name, account_label, choose_reason,
                     error, latency_ms, token_estimate, price_factor, actual_credit,
-                    prompt_tokens, req_id,
+                    prompt_tokens, cached_tokens, req_id,
                 ),
             )
 
@@ -535,6 +540,7 @@ class Store:
                 rows = self._conn.execute(
                     """SELECT id, created_at, account_label, model_name, platform,
                               choose_reason, status, actual_credit, token_estimate,
+                              cached_tokens, latency_ms,
                               CASE WHEN public_model='high' THEN 'high' ELSE 'low' END AS public_mode
                        FROM requests
                        WHERE account_label IS NOT NULL AND created_at >= ?
@@ -545,6 +551,7 @@ class Store:
                 rows = self._conn.execute(
                     """SELECT id, created_at, account_label, model_name, platform,
                               choose_reason, status, actual_credit, token_estimate,
+                              cached_tokens, latency_ms,
                               CASE WHEN public_model='high' THEN 'high' ELSE 'low' END AS public_mode
                        FROM requests
                        WHERE account_label IS NOT NULL
@@ -568,6 +575,17 @@ class Store:
                     seg["known"] += 1
                     if float(r["actual_credit"]) == 0:
                         seg["zero"] += 1
+                # R2.75：段内缓存命中统计（口径：有 cached_tokens 字段=有数据；>0=命中）
+                ct = r.get("cached_tokens")
+                if ct is not None:
+                    seg["cache_known"] += 1
+                    seg["cache_tokens"] += int(ct)
+                    if int(ct) > 0:
+                        seg["cache_hit"] += 1
+                        # 命中段的延迟累计（用于「命中段均延迟」）
+                        if r.get("latency_ms"):
+                            seg["cache_hit_latency_ms"] += int(r["latency_ms"])
+                            seg["cache_hit_latency_n"] += 1
             else:
                 seg = {
                     "_key": key,
@@ -591,7 +609,24 @@ class Store:
                     "known": 1 if r["actual_credit"] is not None else 0,
                     "zero": 1 if (r["actual_credit"] is not None
                                   and float(r["actual_credit"]) == 0) else 0,
+                    # R2.75：缓存命中统计——cache_known=有缓存数据的请求数，
+                    # cache_hit=其中命中的次数，cache_tokens=累计命中 token，
+                    # cache_hit_latency_ms/n=命中请求的延迟累计/次数（算均延迟）。
+                    "cache_known": 0,
+                    "cache_hit": 0,
+                    "cache_tokens": 0,
+                    "cache_hit_latency_ms": 0,
+                    "cache_hit_latency_n": 0,
                 }
+                ct = r.get("cached_tokens")
+                if ct is not None:
+                    seg["cache_known"] = 1
+                    seg["cache_tokens"] = int(ct)
+                    if int(ct) > 0:
+                        seg["cache_hit"] = 1
+                        if r.get("latency_ms"):
+                            seg["cache_hit_latency_ms"] = int(r["latency_ms"])
+                            seg["cache_hit_latency_n"] = 1
                 segments.append(seg)
         out = []
         # R1.4：免费池判定按**模型粒度**（costmodel 的 robust_free），不按单次扣费。
@@ -637,6 +672,14 @@ class Store:
                 "tier": tier,
                 "in_free_pool": in_pool,     # 模型粒度：是否真免费模型（robust_free）
                 "credit_known": known,
+                # R2.75：段级缓存命中统计（前端文字明细角标 + 命中段均延迟）
+                "cache_known": seg["cache_known"],
+                "cache_hit": seg["cache_hit"],
+                "cache_tokens": seg["cache_tokens"],
+                "cache_hit_latency_ms": (
+                    round(seg["cache_hit_latency_ms"] / seg["cache_hit_latency_n"])
+                    if seg["cache_hit_latency_n"] else None
+                ),
                 "switched_from": (
                     {"account": prev["account"], "model": prev["model"],
                      "platform": prev.get("platform")}
@@ -1134,7 +1177,8 @@ class Store:
         """某账号最近的请求（用于展开后的明细）。"""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT created_at, model_name, status, latency_ms, token_estimate, actual_credit "
+                "SELECT created_at, model_name, status, latency_ms, token_estimate, actual_credit, "
+                "cached_tokens "
                 "FROM requests WHERE account_label=? ORDER BY id DESC LIMIT ?",
                 (account_label, limit),
             ).fetchall()
@@ -1196,6 +1240,34 @@ class Store:
                 "INSERT OR REPLACE INTO usage_snapshots(account_label, ts, used) VALUES (?, ?, ?)",
                 (account_label, ts, float(used)),
             )
+
+    def cache_hit_today(self) -> dict[str, Any]:
+        """今日缓存命中汇总（记录 tab 顶部极简 pill 用，R2.75）。
+
+        口径：今天 00:00 起，cached_tokens 非 NULL 的请求为「有数据」，其中 >0
+        为「命中」。返回 known/hit/rate/hit_tokens。NULL（老数据/上游没给）不计入
+        分母——避免把「没数据」误算成「没命中」把命中率压低。
+        """
+        now = time.time()
+        lt = time.localtime(now)
+        day_start = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+        with self._lock:
+            row = self._conn.execute(
+                """SELECT COUNT(*) AS known,
+                          COALESCE(SUM(CASE WHEN cached_tokens>0 THEN 1 ELSE 0 END),0) AS hit,
+                          COALESCE(SUM(cached_tokens),0) AS hit_tokens
+                   FROM requests
+                   WHERE created_at>=? AND cached_tokens IS NOT NULL""",
+                (day_start,),
+            ).fetchone()
+        known = int(row["known"] or 0)
+        hit = int(row["hit"] or 0)
+        return {
+            "known": known,
+            "hit": hit,
+            "rate": round(hit / known, 4) if known else None,
+            "hit_tokens": int(row["hit_tokens"] or 0),
+        }
 
     def usage_today(self, account_label: str) -> dict[str, Any]:
         """今天消耗了多少（平台账单口径）。
@@ -1524,7 +1596,7 @@ class Store:
             rows = self._conn.execute(
                 """SELECT created_at, model_name, status, latency_ms, token_estimate,
                           actual_credit, stream, public_model, platform, account_label,
-                          choose_reason
+                          choose_reason, cached_tokens
                    FROM requests
                    WHERE """ + acct_sql +
                 "date(created_at,'unixepoch','localtime')=?\n"

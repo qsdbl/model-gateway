@@ -87,6 +87,54 @@ def prompt_tokens_from_sse_chunk(chunk: str) -> int | None:
     return prompt_tokens_from_usage(obj.get("usage"))
 
 
+def cached_tokens_from_usage(usage: Any) -> int | None:
+    """从 usage 取本次命中 prompt cache 的输入 token 数（R2.75）。
+
+    上游 WorkBuddy 在 `usage.prompt_tokens_details.cached_tokens` 给出命中数，
+    也在 `usage.prompt_cache_hit_tokens` 平铺给同一值。取不到返回 None（未知，
+    不猜 0）——0 是真实观测「没命中」，None 是「上游没给这个字段」，语义不同。
+
+    用途：让后台日志能看到缓存是否命中（亲和 + 固定会话头的收益证据）。
+    注意：当前主流模型 hy4flash-free credit 恒 0，缓存命中省的是上游算力/延迟，
+    不是积分——展示层 tooltip 必须说清，别误导成「命中=省钱」。
+    """
+    if not isinstance(usage, dict):
+        return None
+    details = usage.get("prompt_tokens_details")
+    if isinstance(details, dict):
+        value = details.get("cached_tokens")
+        if value is not None:
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                pass
+    for key in ("prompt_cache_hit_tokens", "cache_read_input_tokens", "cached_tokens"):
+        value = usage.get(key)
+        if value is not None:
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def cached_tokens_from_sse_chunk(chunk: str) -> int | None:
+    """从一帧 SSE 文本里取 cached_tokens（流式路径用）。"""
+    text = chunk.strip()
+    if not text.startswith("data:") or '"usage"' not in text:
+        return None
+    body = text[5:].strip()
+    if not body or body == "[DONE]":
+        return None
+    try:
+        obj = json.loads(body)
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(obj, dict):
+        return None
+    return cached_tokens_from_usage(obj.get("usage"))
+
+
 def chunk_has_finish_reason(chunk: str) -> bool:
     """这一帧是否带非空的 `finish_reason`（上游标记「内容已完整吐出」）。
 

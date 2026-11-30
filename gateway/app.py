@@ -108,6 +108,12 @@ def prompt_tokens_from_sse_chunk(chunk: str) -> int | None:
     return _impl(chunk)
 
 
+def cached_tokens_from_sse_chunk(chunk: str) -> int | None:
+    """从 SSE 帧里取缓存命中 token（R2.75）。"""
+    from .credit import cached_tokens_from_sse_chunk as _impl
+    return _impl(chunk)
+
+
 def chunk_has_finish_reason(chunk: str) -> bool:
     """R2.40：这一帧是否带非空 finish_reason（内容已完整吐出）。"""
     from .credit import chunk_has_finish_reason as _impl
@@ -826,6 +832,8 @@ async def chat_completions(request: Request) -> Any:
             # P41：真实输入 token（上游 usage 给的）。有了它才能把
             # (tokens, credit) 对上号，把模型价格零成本地学出来。
             real_prompt_tokens: int | None = None
+            # R2.75：本次命中 prompt cache 的输入 token（上游 usage 给的真实值）
+            real_cached_tokens: int | None = None
             # P35：候选按优先级排好，逐个尝试。**只在还没吐出任何内容时**才能换号
             # —— 已经发出去的半截回答收不回来，换号只会拼出两段不相干的内容。
             cands = list(plan.candidates)
@@ -865,6 +873,10 @@ async def chat_completions(request: Request) -> Any:
                                 got_tok = prompt_tokens_from_sse_chunk(chunk)
                                 if got_tok is not None:
                                     real_prompt_tokens = got_tok
+                            if real_cached_tokens is None:
+                                got_cache = cached_tokens_from_sse_chunk(chunk)
+                                if got_cache is not None:
+                                    real_cached_tokens = got_cache
                             # R2.40：记录上游是否明确标记「内容已吐完」。
                             # 断流若发生在 finish_reason 之后，内容其实完整，
                             # 只差收尾帧 —— 不能当成失败弹错误给用户。
@@ -1009,6 +1021,7 @@ async def chat_completions(request: Request) -> Any:
                     latency_ms=stream_latency_ms(started, ended_at, last_event_at),
                     actual_credit=actual_credit,
                     prompt_tokens=real_prompt_tokens,
+                    cached_tokens=real_cached_tokens,
                 )
 
         # 客户端断开（取消）时也要落记录：用后台任务兜底在该流被 GC 前处理
@@ -1055,14 +1068,18 @@ async def chat_completions(request: Request) -> Any:
 
     # P10/P30：响应里有 usage.credit 就落实际扣费；没有就保持 NULL（不用估算冒充）。
     # 不再限定 upstream == workbuddy：credit 是 OpenAI 兼容扩展字段，有就取，解析本身无副作用。
-    from .credit import credit_from_usage, prompt_tokens_from_usage
+    from .credit import cached_tokens_from_usage, credit_from_usage, prompt_tokens_from_usage
     actual_credit = (
         credit_from_usage(result.get("usage")) if isinstance(result, dict) else None
     )
     real_prompt_tokens = (
         prompt_tokens_from_usage(result.get("usage")) if isinstance(result, dict) else None
     )
-    finalize("success", actual_credit=actual_credit, prompt_tokens=real_prompt_tokens)
+    real_cached_tokens = (
+        cached_tokens_from_usage(result.get("usage")) if isinstance(result, dict) else None
+    )
+    finalize("success", actual_credit=actual_credit, prompt_tokens=real_prompt_tokens,
+             cached_tokens=real_cached_tokens)
     return JSONResponse(result)
 
 

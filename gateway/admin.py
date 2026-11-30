@@ -826,6 +826,7 @@ async def api_usage_hour(request: Request) -> dict:
                 "platform": r["platform"],
                 "account": r["account_label"],
                 "reason": r["choose_reason"],   # R2.73：小时明细行的亲和角标
+                "cached_tokens": r.get("cached_tokens"),  # R2.75：缓存命中 token
             }
             for r in rows
         ],
@@ -2501,6 +2502,13 @@ async def api_self_test(request: Request) -> dict:
     }
 
 
+@admin.get("/cache-hit-today")
+async def api_cache_hit_today(request: Request) -> dict:
+    """今日缓存命中汇总（R2.75）：记录 tab 顶部一行极简 pill 用。"""
+    require_admin_token(request)
+    return {"ok": True, **store.cache_hit_today()}
+
+
 @admin.get("/switch-history")
 async def api_switch_history(request: Request) -> dict:
     """最近的调度切换段（P48）：连续相同 (账号,模型) 折叠成一段。
@@ -2542,6 +2550,8 @@ async def api_requests(request: Request) -> dict:
         "token_estimate": r["token_estimate"],      # 估算（非账单）
         "price_factor": r["price_factor"],          # 目录倍率（非账单）
         "actual_credit": r["actual_credit"],        # 可取得的真实扣费；NULL=未知
+        "cached_tokens": r.get("cached_tokens"),    # R2.75：本次缓存命中 token；NULL=未知
+        "prompt_tokens": r.get("prompt_tokens"),    # R2.75：真实输入 token（缓存命中率分母）
         "stream": bool(r["stream"]),
     } for r in rows]}
 

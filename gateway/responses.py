@@ -280,6 +280,14 @@ def _credit_of(upstream: dict[str, Any]) -> float | None:
     return credit_from_usage(upstream.get("usage"))
 
 
+def _cached_tokens_of(upstream: dict[str, Any]) -> int | None:
+    """取本次缓存命中 token（R2.75）；底层是非流式聚合，usage 直接可取。"""
+    from .credit import cached_tokens_from_usage
+    if not isinstance(upstream, dict):
+        return None
+    return cached_tokens_from_usage(upstream.get("usage"))
+
+
 def _response_output_from_chat(result: dict[str, Any]) -> list[dict[str, Any]]:
     """Chat message（含 tool_calls）→ Responses output items，供续接与客户端执行。"""
     msg = result.get("choices", [{}])[0].get("message") or {}
@@ -468,6 +476,7 @@ async def responses_endpoint(request: Request) -> Any:
             outcome = "cancelled"  # P8 修复 BUG-4：未正常收尾一律不记成功
             outcome_error: str | None = "client_disconnected_or_incomplete"
             actual_credit: float | None = None  # P30：流式也记账
+            cached_tokens: int | None = None    # R2.75：缓存命中 token
 
             def evt(event: str, data: dict[str, Any]) -> str:
                 d = dict(data)
@@ -507,6 +516,7 @@ async def responses_endpoint(request: Request) -> Any:
 
                 upstream = _call_upstream_with_retry(payload, messages, model, plan)
                 actual_credit = _credit_of(upstream)
+                cached_tokens = _cached_tokens_of(upstream)
                 assistant = upstream.get("choices", [{}])[0].get("message") or {}
                 full = assistant.get("content") or ""
                 output_items: list[dict[str, Any]] = []
@@ -596,7 +606,8 @@ async def responses_endpoint(request: Request) -> Any:
                     pass
             finally:
                 # 正常/异常/客户端断开/生成器被关闭，都恰好落一次终态
-                finalize(outcome, outcome_error, actual_credit=actual_credit)
+                finalize(outcome, outcome_error, actual_credit=actual_credit,
+                         cached_tokens=cached_tokens)
 
         return StreamingResponse(
             event_stream(), media_type="text/event-stream",
@@ -609,7 +620,8 @@ async def responses_endpoint(request: Request) -> Any:
         output = _response_output_from_chat(upstream)
         result = _build_response_obj(model, output, "completed")
         _save_snapshot(result["id"], output, model)
-        finalize("success", actual_credit=_credit_of(upstream))
+        finalize("success", actual_credit=_credit_of(upstream),
+                 cached_tokens=_cached_tokens_of(upstream))
         return JSONResponse(result)
     except Exception as e:  # noqa: BLE001
         finalize("error", str(e))
@@ -662,7 +674,8 @@ def _route(need_tools: bool, need_image: bool, messages: list[dict[str, Any]],
 
     R2.70：**必须传 est_tokens**。此前这里漏传，build_plan 用默认 0，
     而 costmodel.cost_at(name, 0) 对任何模型都返回 0.0 —— 所有候选被当成
-    「本次免费」，价格排序彻底失效，随机/轮转挑中 hy4std 等高价模型。
+    「本次免费」，价格排序彻底失效，随机/轮转挑中 hy4std 等高价模型
+    （线上 2026-11-29 339 次 / 2762 积分，reason 全写「预计扣费 0.0」）。
     chat 端点 app.py 一直是传的，两个入口口径必须一致。
     """
     from .app import build_plan

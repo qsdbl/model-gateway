@@ -26,6 +26,7 @@ P8 自测修复（对抗性测试实证，非猜测）：
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
@@ -428,7 +429,7 @@ async def responses_endpoint(request: Request) -> Any:
     fact_mode = _facts.pick_mode({"messages": messages})
     est_tokens = need_context + _facts.token_estimate(fact_mode)
     est_tokens_for_log = est_tokens
-    plan = _route(need_tools, need_image, messages, est_tokens=est_tokens)
+    plan = await _route_async(need_tools, need_image, messages, est_tokens=est_tokens)
     if not plan.candidates:
         finalize("error", f"route:{plan.reason}")
         raise HTTPException(status_code=503, detail=plan.reason)
@@ -686,3 +687,10 @@ def _route(need_tools: bool, need_image: bool, messages: list[dict[str, Any]],
         need_context=sum(len(str(m.get("content", ""))) // 4 for m in messages),
         est_tokens=est_tokens,
     )
+
+
+async def _route_async(need_tools: bool, need_image: bool, messages: list[dict[str, Any]],
+                       est_tokens: int = 0):
+    """R2.79：和 chat 入口一样，把同步候选构建挪出事件循环。"""
+    return await asyncio.to_thread(_route, need_tools, need_image, messages,
+                                   est_tokens=est_tokens)

@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import datetime
 import os
 import time
@@ -89,6 +90,14 @@ def _live_accounts() -> list[dict]:
     return out
 
 
+# R2.79：预览结果短 TTL 缓存。一次 admin 请求里 _active_preview 被调用 3~4 次
+# （blocked / preview / active_model），每次都同步拉 9 个账号余额（8.3s）。
+# 缓存 2s 让同请求与并发请求共享一次计算；async 路由开头用 to_thread 预热，
+# 把首次同步拉取挪出事件循环。
+_PREVIEW_CACHE: dict[str, tuple[float, Any]] = {}
+_PREVIEW_TTL = 2.0
+
+
 def _active_preview(mode: str = "low"):
     """当前调度会选的候选对象（含账号/实测价格），拿不到就返回 None。
 
@@ -99,12 +108,19 @@ def _active_preview(mode: str = "low"):
     用户以为它在偷偷扣费。
 
     R2.51：加 mode 参数，high tab 要看 high 档当前会选谁（默认 low 兼容旧调用）。
+    R2.79：加 2s TTL 缓存，避免同一次请求重复同步拉余额。
     """
+    now = time.monotonic()
+    hit = _PREVIEW_CACHE.get(mode)
+    if hit and now - hit[0] <= _PREVIEW_TTL:
+        return hit[1]
     try:
         from . import scheduler as _SCHED
-        return _SCHED.preview_candidate(est_tokens=200, mode=mode)
+        result = _SCHED.preview_candidate(est_tokens=200, mode=mode)
     except Exception:
-        return None
+        result = None
+    _PREVIEW_CACHE[mode] = (now, result)
+    return result
 
 
 def _preview_call(fn, mode: str):
@@ -1196,6 +1212,10 @@ async def api_models(request: Request) -> dict:
     if mode not in ("low", "high"):
         mode = "low"
     public_model = settings.high_model if mode == "high" else settings.low_model
+    # R2.79：首次预览含同步拉 9 账号余额，先在线程里算好填进 2s 缓存，
+    # 后面 _preview_call(_active_preview/blocked) 全命中缓存、不再堵事件循环。
+    # 走 _preview_call 以兼容老测试把 _active_preview mock 成无参 lambda。
+    await asyncio.to_thread(_preview_call, _active_preview, mode)
     rows = store.list_models()
     if not rows:
         # R1.3：live 分支（线上实际走这条）已在 _live_models 里挂了实测价格，
@@ -1512,9 +1532,10 @@ async def api_state(request: Request) -> dict:
     snap = modelstate.state_snapshot()
     # 顶栏要能一眼看出「当前是哪个平台、哪个账号」，不用点进账号页（P16/P19）
     account = None
+    # R2.79：调度预览含同步上游调用，整段挪到线程，一次拿到候选 + 当前选择。
+    cands, act, active_model = await asyncio.to_thread(
+        lambda: (get_candidates({}), _active_upstream(), _active_upstream_model()))
     try:
-        cands = get_candidates({})
-        act = _active_upstream()
         # R2.44：**删掉「余额最多」兜底**。调度器没有选中任何账号（锁定账号
         # 不可用、全部账号被剔除）时，旧代码会挑一个余额最多的候选当作
         # 「当前账号」显示——那既不是调度结果，也永远不会被真正使用，
@@ -1547,7 +1568,7 @@ async def api_state(request: Request) -> dict:
         # 统一走 _active_upstream_model()（问调度器实际会选谁），不再用
         # effective_model()（P15 手动锁 / 默认值）——之前顶栏显示 Hy4 flash，
         # 接入页显示 space-bunny，用户以为两个模型对不上。
-        "active_model": _active_upstream_model(),
+        "active_model": active_model,
         "default_model": DEFAULT_MODEL,
         "manual": snap.get("active_model") is not None,
         "updated_at": snap.get("updated_at"),
@@ -1605,16 +1626,18 @@ async def api_select_model(request: Request) -> dict:
 async def api_routes(request: Request) -> dict:
     require_admin_token(request)
     cfg = router.load_config()
+    # R2.79：一次线程切换拿模型+账号，避免两次同步调度预览各拉一遍余额。
+    active_model, active_account = await active_model_account_async()
     return {
         "public_model": settings.public_model,
         # P49：和顶栏 / 接入页 / 模型页统一口径，不再用 effective_model()。
-        "active_model": _active_upstream_model(),
+        "active_model": active_model,
         **cfg,
         # P49：后台任务状态（自动签到 / 凭据续期）。放在 **cfg 之后，
         # 免得被 cfg 里的同名键覆盖。
         "background": _background_status(),
         # P49：当前上游账号，与顶栏/模型页/接入页同一口径。
-        "active_account": _active_upstream_account(),
+        "active_account": active_account,
     }
 
 
@@ -1726,6 +1749,8 @@ async def api_schedule(request: Request) -> dict:
     profiles = cfg.get("profiles") or {}
     low_prof = dict(profiles.get("low") or {})
     high_prof = dict(profiles.get("high") or {})
+    # R2.79：调度预览含同步上游调用，挪到线程。
+    sched_active_model, sched_active_account = await active_model_account_async()
     return {
         "strategy": cfg.get("strategy", "auto"),
         # R2.65：账号亲和开关（默认开启）。
@@ -1805,8 +1830,9 @@ async def api_schedule(request: Request) -> dict:
         # P49：后台任务状态（自动签到 / 凭据续期），路由页展示。
         "background": _background_status(),
         # P49：当前上游模型 + 账号，和顶栏/模型页/接入页同一口径。
-        "active_model": _active_upstream_model(),
-        "active_account": _active_upstream_account(),
+        # R2.79：一次线程切换拿到，避免同步调度预览堵事件循环。
+        "active_model": sched_active_model,
+        "active_account": sched_active_account,
         # R2.59：每日积分消耗上限（策略区第一行）。today 是当天已消耗，
         # 两个平台各自累计、不混加，前端按比例画进度条。
         "daily_credit_cap": _daily_cap_view(),
@@ -2171,7 +2197,8 @@ async def api_config(request: Request) -> dict:
     key_line = key or "（本机未配置 GATEWAY_API_KEY）"
     model = settings.public_model
     # P49：接入页也带当前上游账号，与顶栏/模型页同源。
-    active_acc = _active_upstream_account()
+    # R2.79：一次线程切换拿模型+账号，避免同步调度预览堵事件循环。
+    cfg_model, active_acc = await active_model_account_async()
     instr = str(CLIENT_PROJECT_DIR / "docs" / "examples" / "codex-gateway-instructions.md")
 
     # P20/P22：手机 App 必须走 HTTPS（iOS ATS / Android cleartext 默认禁明文 http）。
@@ -2352,7 +2379,7 @@ async def api_config(request: Request) -> dict:
         "upstream": settings.upstream,
         # P38：接入页「模型名」一行要同时说明「客户端填什么」和「背后实际是谁」，
         # 否则模型自述（P36）说的是上游模型，用户填的却是 personal-agent，两边对不上。
-        "active_model": _active_upstream_model(),
+        "active_model": cfg_model,
         # P49：当前实际会选的账号（与顶栏/模型页同源）。
         "active_account": active_acc,
         # P20：手机端地址（HTTPS 隧道优先）+ 为什么必须 HTTPS 的一句话
@@ -2425,6 +2452,12 @@ def _active_upstream() -> dict[str, Any]:
     return out
 
 
+async def active_upstream_async() -> dict[str, Any]:
+    """R2.79：`_active_upstream()` 走调度器预览会同步拉账号余额（8.3s），
+    挪到线程里跑，避免堵住事件循环导致管理页整体转圈。"""
+    return await asyncio.to_thread(_active_upstream)
+
+
 def _active_upstream_account() -> dict[str, Any] | None:
     """当前调度会选中的账号（给模型 tab 卡片显示用）。
 
@@ -2438,6 +2471,20 @@ def _active_upstream_account() -> dict[str, Any] | None:
         "platform": act.get("platform"),
         "platform_label": act.get("platform_label"),
     }
+
+
+async def active_model_account_async() -> tuple[str, dict[str, Any] | None]:
+    """R2.79：一次 to_thread 拿到 (当前模型, 当前账号)，供 async 路由复用。
+
+    调同步的 `_active_upstream_model()` / `_active_upstream_account()`（而非直接
+    用 `_active_upstream()` 的返回值）——保持 P49 全站唯一口径的契约：老测试与
+    调用方 mock `_active_upstream_model` 时这里也跟着变，四处永远同源。
+    两个 helper 内部都调 `_active_upstream()`，打包进一次线程切换。
+    """
+    def _both():
+        return _active_upstream_model(), _active_upstream_account()
+
+    return await asyncio.to_thread(_both)
 
 
 def _active_upstream_model() -> str:

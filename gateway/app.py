@@ -17,6 +17,7 @@ import json
 import re
 import time
 import urllib.parse
+import asyncio
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 
@@ -479,6 +480,32 @@ def build_plan(
         mode=_mode, affinity_label=aff_label, affinity_pair=aff_pair,
     )
 
+
+async def build_plan_async(payload: dict[str, Any], **kwargs) -> "Plan":
+    """把同步 build_plan 挪出事件循环（R2.79 治本）。
+
+    build_plan → scheduler._candidates() 会为每个账号同步 `fetch_billing()`
+    （HTTPS，冷缓存实测 9 账号 8.3s）。在 async 路由里直接调会堵死事件循环：
+    静态页面、纯 DB 的 requests API、probe/health 全部跟着转圈（strace 实证
+    卡住时主线程在同步 read 上游 TLS 记录）。
+
+    `asyncio.to_thread` 自动复制当前 contextvars——mode / affinity 会话键
+    透传到线程，调度口径不变。所有 async 入口（chat / responses）都走这里。
+    """
+    return await asyncio.to_thread(build_plan, payload, **kwargs)
+
+
+def _route_sync(payload, need_tools, need_image, need_context, est_tokens):
+    """chat 入口的候选构建（同步），由 to_thread 调用，一次线程切换搞定两件事。"""
+    candidates = get_candidates(payload)
+    plan = build_plan(
+        payload,
+        need_tools=need_tools, need_image=need_image, need_context=need_context,
+        est_tokens=est_tokens,
+    )
+    return candidates, plan
+
+
 @asynccontextmanager
 async def _lifespan(app):
     """P44：启动时清掉上一轮遗留的 Qoder 登录进程。
@@ -731,12 +758,10 @@ async def chat_completions(request: Request) -> Any:
     fact_mode = facts.pick_mode(payload)
     est_tokens = need_context + facts.token_estimate(fact_mode)
 
-    candidates = get_candidates(payload)  # P7 由真实适配器提供；mock 阶段见下方默认实现
-    plan = build_plan(
-        payload,
-        need_tools=need_tools, need_image=need_image, need_context=need_context,
-        est_tokens=est_tokens,
-    )
+    # R2.79：候选构建含同步上游调用（拉 9 个账号余额），必须挪出事件循环，
+    # 否则并发的管理页 API 全部跟着转圈。to_thread 自动透传 mode/亲和 contextvar。
+    candidates, plan = await asyncio.to_thread(_route_sync, payload, need_tools,
+                                               need_image, need_context, est_tokens)
     if not plan.candidates:
         store.finalize_request(
             req_id, status="error", error=f"route:{plan.reason}",

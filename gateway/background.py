@@ -135,6 +135,11 @@ def _warm_catalog() -> dict[str, Any]:
 
     try:
         result = warm_catalog()
+        # 余额快照是 admin API 的另一处同步阻塞源（preview_plan 串行拉 9 个
+        # 账号余额，冷缓存 8.3s）。一起预热，请求路径才真正只命中缓存。
+        from .app import warm_balances
+        bal = warm_balances()
+        result = {**result, "balances": bal}
     except Exception as exc:  # noqa: BLE001
         result = {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
     TASKS.mark_run("catalog_warm",

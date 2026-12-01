@@ -148,7 +148,6 @@ def chunk_has_content(chunk: str) -> bool:
     return _impl(chunk)
 
 
-
 # ---------- P35 换号重试的三个小工具 ----------
 def _is_retryable(reason: str) -> bool:
     from .scheduler import is_retryable
@@ -294,6 +293,36 @@ def _account_snapshot(label: str):
     meta = account_meta(label)
     _wb_balance_cache[label] = (now, billing, meta)
     return billing, meta
+
+
+def warm_balances() -> dict[str, Any]:
+    """后台预热所有账号的余额快照（R2.78 方案2 补强）。
+
+    `_account_snapshot()` 的 60s 缓存一旦过期，`preview_plan()` 会串行给每个
+    账号调 `fetch_billing()`——实测 9 个账号冷缓存要 8.3s。而 admin 的
+    config/state/schedule 都走 `preview_candidate()`，页面并发拉这些 API 时
+    就一起卡住（和 catalog 同步 fetch 是同一类阻塞，只是另一处漏网）。
+
+    后台线程每 ≤30s 调本函数，让余额快照常新（<60s TTL），请求路径只命中
+    缓存。单个账号失败只记 fail 不抛出——后台线程不能被一个坏账号打断。
+    """
+    from .workbuddy_upstream import known_accounts
+
+    ok = fail = 0
+    try:
+        labels = list(known_accounts())
+    except Exception:  # noqa: BLE001
+        return {"ok": False, "error": "枚举账号失败", "count": 0, "fail": 0}
+    for label in labels:
+        try:
+            billing, _meta = _account_snapshot(label)
+            if billing is None:
+                fail += 1
+            else:
+                ok += 1
+        except Exception:  # noqa: BLE001
+            fail += 1
+    return {"ok": True, "count": len(labels), "fail": fail}
 
 
 def account_billing_error(label: str) -> str | None:

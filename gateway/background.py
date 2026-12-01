@@ -35,6 +35,7 @@ HEALTH_INTERVAL = 1800.0  # 30 分钟用免费模型探一次链路健康
 CLEAN_INTERVAL = 3600.0   # 1 小时清理一次
 FREEPOOL_INTERVAL = 1800.0  # 30 分钟检测一次两平台官方免费模型（R1.5）
 FREEWATCH_INTERVAL = 60.0   # R2.61：1 分钟检测一次免费池是否恢复
+CATALOG_WARM_INTERVAL = 30.0  # R2.78：30 秒预热一次模型目录缓存（< TTL 60s）
 RENEW_INTERVAL = 21600.0   # 6 小时检查一次凭据续期
 
 # P46：签到任务。对齐签到系统原来的时间（12:45），但改成「窗口内跑一次」而不是
@@ -120,6 +121,24 @@ def _run_health_probe() -> dict[str, Any]:
             f"{accounts[0]}/{mid} 健康探测失败：{(result.get('error') or '')[:120]}",
             "warn",
         )
+    return result
+
+
+def _warm_catalog() -> dict[str, Any]:
+    """R2.78：后台预热 WorkBuddy 模型目录缓存，避免 admin API 同步阻塞事件循环。
+
+    上游慢时 fetch 也会失败，warm_catalog() 内部会「失败续期 at」，保证 at 常新，
+    请求路径只命中缓存。这里只负责调度与留痕，具体 stale-while-revalidate 在
+    workbuddy_upstream.warm_catalog()。
+    """
+    from .workbuddy_upstream import warm_catalog
+
+    try:
+        result = warm_catalog()
+    except Exception as exc:  # noqa: BLE001
+        result = {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
+    TASKS.mark_run("catalog_warm",
+                   "缓存已刷新" if result.get("ok") else "刷新失败：%s" % result.get("error", "")[:60])
     return result
 
 
@@ -459,6 +478,8 @@ def _loop() -> None:
                 last_run[tid] = now
                 return True
 
+            if due("catalog_warm", CATALOG_WARM_INTERVAL):
+                _warm_catalog()
             if due("probe", PROBE_INTERVAL):
                 _refresh_probes()
             if due("health", HEALTH_INTERVAL):
@@ -526,6 +547,8 @@ def status() -> dict[str, Any]:
                                                            FREEPOOL_INTERVAL),
         "freewatch_interval": (st.get("freewatch") or {}).get("interval",
                                                               FREEWATCH_INTERVAL),
+        "catalog_warm_interval": (st.get("catalog_warm") or {}).get(
+            "interval", CATALOG_WARM_INTERVAL),
         "renew_interval": (st.get("renew") or {}).get("interval", RENEW_INTERVAL),
         "quota_at": (st.get("quota") or {}).get("at",
                                                 "%02d:%02d" % (QUOTA_HOUR, QUOTA_MINUTE)),

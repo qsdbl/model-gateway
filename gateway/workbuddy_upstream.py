@@ -310,6 +310,31 @@ def catalog(ttl: float = 60.0) -> list[dict[str, Any]]:
         return rows or []
 
 
+def warm_catalog() -> dict[str, Any]:
+    """后台预热目录缓存（R2.78），避免 admin API 在事件循环里同步拉上游。
+
+    catalog() 缓存 TTL=60s，过期时任何调用点都会同步 `urlopen(timeout=20)`。
+    admin 页面并发拉多个 API，其中一个撞上过期就堵死事件循环——连静态页面、
+    probe/health 这种纯本地接口都跟着转圈（2026-12-01 后台打不开的根因）。
+
+    后台线程每 ≤30s 调用本函数刷新一次，请求路径就只命中缓存。
+
+    关键：**失败也要续期 at**（stale-while-revalidate）。上游慢时预热 fetch
+    同样会超时，若不续期，缓存仍是过期的，请求路径照样每次同步 fetch 20s，
+    应急形同虚设。有旧目录就先续命，下一轮再试真刷新；从没有过目录则保持
+    at=0，让第一个真实请求自己去拉（否则永远拿不到首份目录）。
+    """
+    try:
+        rows = fetch_models()
+        _CATALOG_CACHE["rows"] = rows
+        _CATALOG_CACHE["at"] = time.time()
+        return {"ok": True, "count": len(rows)}
+    except Exception as exc:  # noqa: BLE001
+        if _CATALOG_CACHE.get("rows") is not None:
+            _CATALOG_CACHE["at"] = time.time()
+        return {"ok": False, "error": "%s: %s" % (type(exc).__name__, str(exc))[:160]}
+
+
 def model_info(model_id: str) -> dict[str, Any] | None:
     for row in catalog():
         if row.get("model_name") == model_id:

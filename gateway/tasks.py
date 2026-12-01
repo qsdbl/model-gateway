@@ -86,6 +86,18 @@ TASKS: list[dict[str, Any]] = [
         "default_enabled": True,
     },
     {
+        "id": "catalog_warm",
+        "name": "模型目录预热",
+        "desc": "定时刷新模型目录缓存，避免管理页被同步拉取上游卡住",
+        "kind": "interval",
+        "default_interval": 30,
+        "min_interval": 30,
+        "max_interval": 300,
+        "step": 10,
+        "interval_label": "秒",
+        "unit_div": 1,
+    },
+    {
         "id": "renew",
         "name": "凭据续期",
         "desc": "凭据剩 7 天内用 refresh token 自动续",

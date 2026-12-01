@@ -6569,8 +6569,9 @@ async function refreshChip(){
         账号 tab 2 张（③余额/消耗、④累计堆积）、路由 tab 1 张（⑥帕累托）。
    进入对应 tab 才请求（renderXxx 末尾调 loadInsights），实时刷新只更新数据不重建实例。 */
 const INS={
-  data:null,                 // /insights 原始返回
-  allAccounts:[],            // 全量账号 display（label=__all__ 时更新）；①下拉选项用，避免筛选后选项塌缩
+  data:null,                 // 当前激活 scope 的 /insights 返回（渲染函数读它；由 renderInsightScope 对齐）
+  dataByScope:{},            // 按 scope 分存，避免账号页/路由页的 days=1 响应覆盖请求页的跨度数据
+  allAccounts:[],            // 全量账号 display（仅 requests 视图 label=__all__ 时更新）；①下拉选项库
   charts:{},                 // scope.key -> echarts 实例，重绘前统一 dispose
   // 交互态：账号下拉（①）、余额/消耗（③）、累计指标（④）、模型下拉（⑤）
   //         跨度（①：1/7/30 天）、下钻（①：某天 YYYY-MM-DD，null=多天视图）
@@ -6666,39 +6667,58 @@ function insightsURL(scope){
   const days=scope==="requests"?INS.ui.span:1;
   return "insights?days="+days+"&label="+encodeURIComponent(label);
 }
-function insRememberAccounts(d){
-  // 只有全量数据才刷新账号下拉选项库，避免筛选后选项塌缩成单个账号。
-  if(d.label==="__all__" && (d.accounts||[]).length){
+function insRememberAccounts(d,scope){
+  // 账号下拉选项库只认 requests 视图的全量数据：账号/路由页是 days=1 账号集，
+  // 不能覆盖它（否则筛选态切回时，只在跨度早期活跃过的账号会从下拉框消失）。
+  if(scope==="requests" && d.label==="__all__" && (d.accounts||[]).length){
     INS.allAccounts=d.accounts.map(a=>a.display);
   }
+}
+/* 下钻态自愈：窗口是滚动的最近 N 天，drillDay 可能随时间滑出窗口导致空图。
+   新数据里若无该天，自动清除下钻态回到多天视图。 */
+function insHealDrill(d){
+  if(INS.ui.drillDay && !(d.hours||[]).some(h=>h.slice(0,10)===INS.ui.drillDay)){
+    INS.ui.drillDay=null;
+  }
+}
+/* 数据写入统一走这里：
+   - 按 scope 分存 dataByScope，杜绝账号页 days=1 响应覆盖请求页跨度数据；
+   - 只有该 scope 仍是当前激活 tab 且容器还在，才把 INS.data 指向它并渲染。
+   这样切 tab 撞上在途刷新时，过期响应既不会覆盖 INS.data，也不会误渲染。 */
+function insApplyData(scope,d){
+  INS.dataByScope[scope]=d;
+  if(typeof LIVE!=="undefined" && LIVE.tab!==scope) return false;
+  if(!insScopeAlive(scope)) return false;
+  INS.data=d;
+  insRememberAccounts(d,scope);
+  if(scope==="requests") insHealDrill(d);
+  // 模型下拉默认 = 请求数最多的模型（token_buckets.by_model 已按 n 降序）
+  const models=Object.keys(d.token_buckets?.by_model||{});
+  if(scope==="requests" && models.length && !models.includes(INS.ui.tokenModel)) INS.ui.tokenModel=models[0];
+  renderInsightScope(scope);
+  return true;
 }
 async function loadInsights(scope){
   let d=null;
   try{ d=await getJSON(insightsURL(scope)); }catch(e){ return; }
   if(!d||!d.ok) return;
-  INS.data=d;
-  insRememberAccounts(d);
-  // 模型下拉默认 = 请求数最多的模型（token_buckets.by_model 已按 n 降序）
-  const models=Object.keys(d.token_buckets?.by_model||{});
-  if(models.length && !models.includes(INS.ui.tokenModel)) INS.ui.tokenModel=models[0];
-  if(insScopeAlive(scope)) renderInsightScope(scope);
+  insApplyData(scope,d);
 }
 function renderInsightScope(scope){
-  if(!INS.data) return;
+  const d=INS.dataByScope[scope]; if(!d) return;
+  INS.data=d;  // 渲染函数统一读 INS.data；每次按 scope 对齐，避免单例串味
   if(scope==="requests"){ insHourly(); insLatency(); insToken(); }
   else if(scope==="accounts"){ insBalance(); insCumulative(); }
   else if(scope==="routes"){ insPareto(); }
 }
 /* 实时刷新用：只重拉数据 + 局部重绘，不重建容器（容器由 renderXxx 建）。
-   若期间切了 tab，该 scope 容器已不在文档，跳过渲染（不覆盖新 tab）。 */
+   若期间切了 tab，该 scope 容器已不在文档 / LIVE.tab 已变，跳过（不覆盖新 tab）。 */
 async function refreshInsights(scope){
-  if(!INS.data) return;
+  if(!INS.dataByScope[scope]) return;
   let d=null;
   try{ d=await getJSON(insightsURL(scope)); }catch(e){ return; }
   if(!d||!d.ok) return;
-  INS.data=d;
-  insRememberAccounts(d);
-  if(insScopeAlive(scope)) renderInsightScope(scope);
+  insApplyData(scope,d);
 }
 
 /* ---------- ① 请求数·亲和命中·缓存命中（按小时） ---------- */

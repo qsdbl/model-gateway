@@ -721,14 +721,21 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
   /* R2.67：积分/token 标签较宽（如 277.17），相邻高柱会糊成一团——加不透明
      背景让后来者盖住前者，且给圆角内边距与折线标签 .hlinepk 同款。 */
   background:var(--surface);padding:0 3px;border-radius:3px}
-/* R2.80：交错 —— 只有「相邻的连续标注柱」才上下错开；上移量 20→15px
-   （标签行高 14px，15px 刚好不重叠且不过分脱节），顶部留白 46→36px。 */
-.hbarpk.stagger{transform:translateX(-50%) translateY(-15px)}
+/* R2.83：三档循环分层 —— 两档不够：隔一根的同档标签水平距离约 30px < 标签宽
+   40px 仍会重叠（手机 390px、24 根柱实测 8/10 点标签糊在一起）。三档保证
+   相邻及隔一根的标签都不在同一档；行高 14px，档距 16px/32px。 */
+.hbarpk.stagger{transform:translateX(-50%) translateY(-16px)}
+.hbarpk.stagger2{transform:translateX(-50%) translateY(-32px)}
 .hlinepk{position:absolute;transform:translate(-50%,-125%);white-space:nowrap;pointer-events:none;
   font-size:11px;line-height:14px;font-weight:700;color:var(--accent);
   padding:0 3px;border-radius:3px;background:var(--surface)}
+/* R2.83：折线峰值标签三层（x 贴近的标签上下分开）。层距 150%≈21px——
+   100% 不够：峰点本身 y 不同（301 比 266 高约 6px），14px 层距仍会重叠 5px。 */
+.hlinepk.lvt1{transform:translate(-50%,-275%)}
+.hlinepk.lvt2{transform:translate(-50%,-425%)}
 .hline svg circle.pk{fill:var(--accent);stroke:var(--surface);stroke-width:1.5}
-.hline{position:relative;height:54px;margin-top:22px}
+/* R2.83：折线顶部留白 22→72px，容纳三层峰值标签（最高层 -425%≈60px）。 */
+.hline{position:relative;height:54px;margin-top:72px}
 .hline svg{width:100%;height:54px;display:block;overflow:visible}
 .hline svg circle{fill:var(--accent);stroke:var(--surface);stroke-width:1}
 .hlinehit{position:absolute;inset:0;display:flex;gap:2px}
@@ -737,8 +744,8 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
 .hlinehit button:hover{background:color-mix(in srgb,var(--accent) 12%,transparent)}
 /* R2.23：折线选中态只保留淡底高亮；竖线已去掉（用户反馈中间那条竖线多余）。 */
 .hlinehit button[aria-pressed="true"]{background:color-mix(in srgb,var(--accent) 10%,transparent)}
-/* R2.80：顶部留白 46→36px（交错上移收到 15px），避免标签离柱体过高。 */
-.hbars{display:flex;align-items:flex-end;gap:2px;height:54px;margin-top:36px}
+/* R2.83：顶部留白 36→52px，容纳三档分层最高档（上移 32px + 行高 14px + 间隙）。 */
+.hbars{display:flex;align-items:flex-end;gap:2px;height:54px;margin-top:52px}
 .hbars button{flex:1 1 0;min-width:0;height:100%;padding:0;border:0;background:none;cursor:pointer;
   display:flex;align-items:flex-end}
 /* R2.57：全部模式 stacked 柱必须上下堆叠（low 在下/high 在上）。
@@ -2806,12 +2813,28 @@ function hoursHTML(label,d){
     };
     const series=showBoth?mkSeries("low")+mkSeries("high"):mkSeries(mode);
     const legend=showBoth?`<div class="hlegend"><span><i style="background:var(--accent)"></i>low</span><span><i style="background:var(--purple,#8944AB)"></i>high</span></div>`:"";
-    // 峰值点数值用 HTML overlay 定位（SVG preserveAspectRatio=none 文字会变形）。
-    // 前三标签按 x 夹在 8%~92% 防溢出；同一 x（stacked 两档）错开 top 避免重叠。
-    const pkLabel=peakDots.map((d,i)=>{
+    /* R2.83：折线峰值标签防重叠（用户手机端反馈，柱状修完折线同样糊）。
+       旧逻辑按 i%2 只错开 7%（约 4px），三个相邻峰 x 差仅 14px、标签宽 40px
+       必然全重叠。修法同柱状：①窄屏积分取整瘦身（277.17→277）；②按「相邻
+       标签的 x 距离」贪心选层——与上一层 x 太近就换层，最多三层循环，
+       层间垂直差 20%（≈10px，>瘦身后行高），保证水平贴近的标签上下分开。 */
+    const narrowLine=window.innerWidth<640;
+    const lineFmt=(narrowLine&&metric==="credit")
+      ? (x=>String(Math.round(Number(x)||0))) : met.fmt;
+    const lastXByTier=[-1e9,-1e9,-1e9];
+    const minGapPct=narrowLine?16:10;   // 相邻标签至少要隔这么远（%）才允许同层
+    let tierCursor=0;
+    const pkLabel=peakDots.map((d)=>{
       const left=Math.min(92,Math.max(8,d.x/W*100));
-      const top=Math.max(2,Math.min(96,d.y/H*100)) - (i%2?7:0);
-      return `<span class="hlinepk" style="left:${left.toFixed(1)}%;top:${top.toFixed(1)}%">${met.fmt(d.v)}</span>`;
+      let t=0;
+      for(let k=0;k<3;k++){
+        const cand=(tierCursor+k)%3;
+        if(Math.abs(left-lastXByTier[cand])>=minGapPct){ t=cand; break; }
+      }
+      lastXByTier[t]=left; tierCursor=(t+1)%3;
+      const top=Math.max(2,Math.min(96,d.y/H*100));
+      const tierCls=t?` lvt${t}`:"";
+      return `<span class="hlinepk${tierCls}" style="left:${left.toFixed(1)}%;top:${top.toFixed(1)}%">${lineFmt(d.v)}</span>`;
     }).join("");
     graph=`<div class="hline"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="24 小时 ${met.n} 折线图">
       ${series}</svg>
@@ -2837,24 +2860,28 @@ function hoursHTML(label,d){
         inner=`<i style="height:${hgt}px"></i>`;
       }
       const tip=showBoth?`${h.hour}:00 · low ${met.fmt(mval(h,"low"))} / high ${met.fmt(mval(h,"high"))}`:`${h.hour}:00 · ${met.fmt(v)}`;
-      /* R2.80：数值标签布局修正。
-         旧逻辑按「全序列第几个标注柱」奇偶交错：即使两个标注柱在轴上隔得很远
-         （如 02 时和 20 时）后者也被上移 20px，视觉上「离得很高」；而顶部留白
-         46px + 20px 上移又让标签与柱体脱节，部分矮柱标签反而压进柱体。
-         新逻辑：只数「当前这一段连续标注柱内」的序号——标注柱不相邻时各自贴顶
-         （不需要错开）；真相邻时块内第 1/3/5 根贴顶、第 2/4 根上移，任意相邻
-         两根必然一高一低。上移量收到 15px（标签行高 14px，刚好不重叠），
-         顶部留白同步收到 36px。 */
+      /* R2.83：手机端峰值标签彻底防重叠（用户复现：390px、24 根柱全有数据、
+         前三高相邻时 8/10 点标签 x 差 30px 但宽 40px → 糊在一起）。
+         两处修正：
+         ① 标签瘦身——窄屏积分取整（277.17→277，宽 40px→约 20px），token/请求数
+            本来就短；tooltip 与 aria-label 仍给完整精度，不丢信息。
+         ② 三档循环分层——按「连续标注块内序号」mod 3 分 0/16/32px 三档，
+            相邻（差1）与隔一根（差2）的标签必不同档；同档（差3）水平约 45px
+            > 瘦身后 20px，也不重叠。孤立标注柱 run=0 贴顶。 */
       const i=shownHourList.indexOf(h.hour);
       let run=0;
       for(let j=i; j>=0 && peakOf(shownHourList[j]); j--) run++;
-      const staggerCls=(isPeak && run%2===0)?" stagger":"";
+      const tier=run%3;
+      const staggerCls=(isPeak && tier===1)?" stagger":(isPeak && tier===2)?" stagger2":"";
+      const narrow=window.innerWidth<640;
+      const peakFmt=(narrow && metric==="credit")
+        ? (x=>String(Math.round(Number(x)||0))) : met.fmt;
       return `<button type="button" data-hour="${h.hour}" class="${h.errors?"haserr":""} ${showBoth?"stacked":""}"
         aria-pressed="${sel===h.hour}" aria-label="${h.hour} 点 ${met.fmt(v)}"
         title="${tip}">${inner}${
           /* R2.55：标签贴各自柱顶，而不是统一贴在 button 顶部（原来三根柱
              高低不同、标签却挤在同一行）。bottom 用柱高 hgt，按钮是 relative。 */
-          isPeak?`<span class="hbarpk${staggerCls}" style="bottom:${hgt}px">${met.fmt(v)}</span>`:""}</button>`;
+          isPeak?`<span class="hbarpk${staggerCls}" style="bottom:${hgt}px">${peakFmt(v)}</span>`:""}</button>`;
     }).join("");
     const legend=showBoth?`<div class="hlegend"><span><i style="background:var(--accent)"></i>low</span><span><i style="background:var(--purple,#8944AB)"></i>high</span></div>`:"";
     graph=`<div class="hbars">${bars}</div>${legend}`;
@@ -3043,7 +3070,7 @@ async function modelBreakdownDialog(model,label,day,mbMetric){
     MB_CHART_ACCT=echarts.init(acctEl,th.dark?"dark":null);
     MB_CHART_ACCT.setOption({
       backgroundColor:"transparent",
-      /* R2.67：账号名遮挡——旧版 grid.left=74 是固定值，账号名（如 <掩码账号>
+      /* R2.67：账号名遮挡——旧版 grid.left=74 是固定值，账号名（如 173****5814
          或带中文昵称）比 74px 宽时被左侧坐标标签裁掉。改 containLabel:true 让
          ECharts 按实际标签宽度自动预留左边距；标签再长也按 12 字符截断，完整名
          保留在 tooltip，保证「看得全 + 不遮挡」。 */
@@ -3142,16 +3169,16 @@ function bindUsage(host,label,day){
   };
 }
 
-/* P41：内部唯一键带平台前缀（qoder:<掩码>），显示时去掉——
+/* P41：内部唯一键带平台前缀（qoder:153****3644），显示时去掉——
    左侧平台标签已经能区分，页面上再带前缀反而看不懂。 */
 /* 显示名映射：底层 label（凭据文件名/DB 唯一键/快照 key）保持不变，
-   只在展示层把 CLI username 换回旧日报里的手机号掩码，和签到日报的
-   DISPLAY_NAME 同一套值。
+   只在展示层把 CLI username 换回旧日报里的手机号掩码，和签到系统
+   签到日报的 DISPLAY_NAME 同一套值。
    账号 tab / 切换历史 / 请求列表都走这个函数，口径统一。 */
 /* R1.2：账号显示名唯一口径 —— 与 gateway/display.py 的 DISPLAY_ALIAS 保持同一张表。
-   内部标签必须显示成手机号掩码，不能原样露出（用户已三次指出）。
+   主号必须显示手机号掩码，不能露出「主号」这种内部标签（用户已三次指出）。
    改这里必须同步 gateway/display.py（README §14 有约定）。 */
-const DISP_ALIAS={};
+const DISP_ALIAS={"主号":"191****6051","nick9537004095":"191****6051","轻率的保罗":"134****7191"};
 function dispLabel(l){
   const s=String(l||"").replace(/^qoder:/,"");
   if(DISP_ALIAS[s]) return DISP_ALIAS[s];
@@ -3175,9 +3202,9 @@ function modelDisp(id,row){
   const k=String(id||"");
   return (row&&row.display_name)||MODEL_NAMES[k]||k;
 }
-/* R2.46：凭据**文件名**的 stem 也是内部 label（<主账号>.info / <昵称>.qoder.json）。
+/* R2.46：凭据**文件名**的 stem 也是内部 label（主号.info / 轻率的保罗.qoder.json）。
    账号行标题早过了 dispLabel，但展开区「凭据→文件」直接显示 filename，
-   把内部 label 原样漏了出来——这是全项目最后一处可见的内部标签。
+   把内部 label 原样漏了出来——这是全项目最后一处可见的「主号」。
    只映射第一个点之前的主干，扩展名（.info / .qoder.json）原样保留。 */
 function dispFile(name){
   const s=String(name||"");
@@ -5075,7 +5102,7 @@ function swDrawRecent(){
   const el=document.getElementById("swRecentList"); if(!el) return;
   const segs=SW.segs||[];
   if(!segs.length){ patchDOM(el,'<div class="empty" style="padding:14px">还没有调用记录</div>'); return; }
-  // R2.19：按「平台 · 账号 · 模型」聚合——用户要看到「WB <账号> hy4flash-free」，
+  // R2.19：按「平台 · 账号 · 模型」聚合——用户要看到「WB 明月 hy4flash-free」，
   // 之前按「平台·模型」合并把账号抹掉了。账号用 dispLabel 掩码，和账号页一致。
   const agg=new Map();
   for(const s of segs){
@@ -5218,7 +5245,7 @@ function swDrawFlow(){
      所以左右两侧各加一个角色后缀区分，标签里再把后缀去掉。 */
   const L=n=>"« "+n, R=n=>n+" »";
   const strip=n=>String(n).replace(/^« | »$/g,"");
-  /* R1.3：节点名形如「WB <掩码> · hy4flash-free」，一行放不下会被截成
+  /* R1.3：节点名形如「WB 134****7191 · hy4flash-free」，一行放不下会被截成
      「hy4f...」。标签改成两行：账号一行、模型一行，各自都短，完整可读。 */
   const twoLine=n=>strip(n).replace(" · ","\n");
   /* R2.27：标签两行显示（账号/模型各一行）。关键教训——series 级 label 的
@@ -5324,14 +5351,14 @@ function swDrawTime(){
   c.setOption({
     backgroundColor:"transparent",
     /* R2.29：左侧空白根因——grid.left=142 但两行标签实际只需 ~70px，右对齐后
-       左边空出一大截。实测文本宽（WB 昵称=65px、hy4flash-free=70px），
+       左边空出一大截。实测文本宽（WB 可叹飘零=65px、hy4flash-free=70px），
        axisLabel.width 收到 76/84 刚好容纳，grid.left=width+间距 → 绘图区左移变宽。 */
     grid:{left:compact?86:96,right:compact?12:16,top:18,bottom:28},
     xAxis:{type:"value",min:0,max:axisMax,interval:axisStep,
       axisLabel:{color:th.sub,formatter:v=>Math.round(v/60)+"m"},
       splitLine:{lineStyle:{color:th.grid}},axisLine:{lineStyle:{color:th.grid}}},
-    /* R2.27：Y轴标签原来是「WB 昵称 · hy4flash-free」单行被 truncate 成
-       「WB 昵称 · hy4f...」。改为 formatter 分两行（账号/模型各一行），
+    /* R2.27：Y轴标签原来是「WB 可叹飘零 · hy4flash-free」单行被 truncate 成
+       「WB 可叹飘 · hy4f...」。改为 formatter 分两行（账号/模型各一行），
        每行都短、完整可读。依据 ECharts option.html#xAxis.axisLabel（formatter/width/overflow）。
        R2.29：width 从 100/132 收紧到 76/84（实测两行各 ≤70px），overflow 由 breakAll
        改 truncate+「…」——breakAll 会把英文模型名腰斩（hy4flash-fr/ee）。 */

@@ -1533,8 +1533,9 @@ async def api_state(request: Request) -> dict:
     # 顶栏要能一眼看出「当前是哪个平台、哪个账号」，不用点进账号页（P16/P19）
     account = None
     # R2.79：调度预览含同步上游调用，整段挪到线程，一次拿到候选 + 当前选择。
-    cands, act, active_model = await asyncio.to_thread(
-        lambda: (get_candidates({}), _active_upstream(), _active_upstream_model()))
+    cands, act, active_model, blocked = await asyncio.to_thread(
+        lambda: (get_candidates({}), _active_upstream(), _active_upstream_model(),
+                 _preview_blocked()))
     try:
         # R2.44：**删掉「余额最多」兜底**。调度器没有选中任何账号（锁定账号
         # 不可用、全部账号被剔除）时，旧代码会挑一个余额最多的候选当作
@@ -1576,7 +1577,7 @@ async def api_state(request: Request) -> dict:
         "account": account,
         # R2.44：没有可用候选时的真实原因（顶栏据此显示「不可用」，而不是
         # 拿默认模型名假装正在服务）
-        "blocked": _preview_blocked(),
+        "blocked": blocked,
         # P49：后台线程状态一并透出。签到 / 凭据续期全靠这个线程，
         # 它要是没起来，页面却什么都不显示，用户只会以为「今天没邮件」。
         "background": _background_status(),

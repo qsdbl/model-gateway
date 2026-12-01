@@ -218,9 +218,13 @@ async def _nonstream_upstream(payload: dict[str, Any], cand):
     if getattr(cand, "platform", "workbuddy") == "qoder":
         from . import qoder_upstream as qu
         return await qu.build_nonstream_response(payload, model=cand.model_name)
+    # R2.79：WorkBuddy 的非流式是同步 aggregate_nonstream——内部用同步
+    # `for frame in iter_sse()` 读完整条上游流（含建连 + 首字节等待），
+    # 直接在事件循环里跑会把整个响应时长堵住，管理页跟着转圈。挪到线程。
     if settings.upstream == "workbuddy" and cand.model_name:
-        return UPSTREAM.build_nonstream_response(payload, model=cand.model_name)
-    return UPSTREAM.build_nonstream_response(payload)
+        return await asyncio.to_thread(
+            UPSTREAM.build_nonstream_response, payload, model=cand.model_name)
+    return await asyncio.to_thread(UPSTREAM.build_nonstream_response, payload)
 
 
 def _use_account_for(cand):

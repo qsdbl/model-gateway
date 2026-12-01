@@ -1146,6 +1146,12 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
 .insight-chart{width:100%;height:260px;margin-top:8px}
 .insight-chart.tall{height:300px}
 .insight-empty{font-size:12px;color:var(--label-3);padding:24px 0;text-align:center}
+/* R2.88：分组内图表切换器——标签条切换「看哪张图」，省空间且保留"全部"对比。 */
+.insight-switch{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.insight-switch button{font:inherit;font-size:11px;line-height:15px;padding:4px 10px;border:1px solid var(--separator);
+  border-radius:7px;background:var(--surface-2);color:var(--label-2);cursor:pointer}
+.insight-switch button[aria-pressed="true"]{background:var(--accent);color:#fff;border-color:var(--accent)}
+.insight-card[hidden]{display:none!important}
 @media(max-width:720px){.insight-grid{grid-template-columns:1fr}.insight-chart{height:240px}}
 </style>
 </head>
@@ -6576,8 +6582,47 @@ const INS={
   // 交互态：账号下拉（①）、余额/消耗（③）、累计指标（④）、模型下拉（⑤）
   //         跨度（①：1/7/30 天）、下钻（①：某天 YYYY-MM-DD，null=多天视图）
   ui:{hourLabel:"__all__", balMode:"balance", cumMetric:"token_k", tokenModel:null,
-      span:1, drillDay:null},
+      span:1, drillDay:null, viewFor:{requests:null, accounts:null, routes:null}},
 };
+/* 三组图的切换标签：key=scope，value=[{k,title}]。viewFor[scope]="all" 或某个 k。
+   桌面默认 all（信息密度高、可对比）；手机默认第一张（省空间，点标签再看别的）。 */
+const INS_VIEWS={
+  requests:[{k:"insHourly",n:"按小时"},{k:"insLatency",n:"耗时分布"},{k:"insToken",n:"token分布"}],
+  accounts:[{k:"insBalance",n:"余额/消耗"},{k:"insCumulative",n:"累计消耗"}],
+  routes:[{k:"insPareto",n:"负载帕累托"}],
+};
+function insIsNarrow(){ return window.innerWidth<=720; }
+function insDefaultView(scope){
+  const vs=INS_VIEWS[scope]||[];
+  return insIsNarrow()&&vs.length?vs[0].k:"all";
+}
+function insViewInit(scope){
+  // null=用户还没选过：按屏宽定默认（桌面全部、手机第一张）；非 null 保留用户选择。
+  if(INS.ui.viewFor[scope]==null) INS.ui.viewFor[scope]=insDefaultView(scope);
+}
+/* 应用视图切换：只切 DOM 显隐，不 dispose 实例；显示后 resize() 保险。 */
+function insApplyView(scope){
+  const cur=INS.ui.viewFor[scope]||"all";
+  const vs=INS_VIEWS[scope]||[];
+  vs.forEach(v=>{
+    const el=document.getElementById(v.k);
+    if(el) el.hidden=!(cur==="all"||cur===v.k);
+  });
+  box_switch_buttons(scope,cur);
+  // 显示出来的图 resize 一次（容器从 hidden 变可见后重新量宽）。
+  vs.filter(v=>cur==="all"||cur===v.k).forEach(v=>{
+    const id={insHourly:"requests:hourly",insLatency:"requests:latency",insToken:"requests:token",
+              insBalance:"accounts:balance",insCumulative:"accounts:cumulative",insPareto:"routes:pareto"}[v.k];
+    const c=INS.charts[id]; if(c) try{c.resize();}catch(e){}
+  });
+}
+function box_switch_buttons(scope,cur){
+  const host=document.getElementById("insSwitch_"+scope); if(!host) return;
+  host.querySelectorAll("[data-insview]").forEach(b=>{
+    const k=b.dataset.insview;
+    b.setAttribute("aria-pressed",String(k===(cur||"all")));
+  });
+}
 const INS_SPANS=[{d:1,n:"近1天"},{d:7,n:"近7天"},{d:30,n:"近30天"}];
 /* 把后端的小时序列按北京时间自然日聚合成「天」，用于多天视图（x 轴只有 N 根柱）。
    返回 {labels, req, aff, cache}；hours 里是 "YYYY-MM-DD HH"，取前 10 位作天 key。 */
@@ -6710,6 +6755,8 @@ function renderInsightScope(scope){
   if(scope==="requests"){ insHourly(); insLatency(); insToken(); }
   else if(scope==="accounts"){ insBalance(); insCumulative(); }
   else if(scope==="routes"){ insPareto(); }
+  // R2.88：实例刚建好，按当前视图再应用一次显隐 + resize（隐藏的不 resize，避免 0 宽）。
+  insApplyView(scope);
 }
 /* 实时刷新用：只重拉数据 + 局部重绘，不重建容器（容器由 renderXxx 建）。
    若期间切了 tab，该 scope 容器已不在文档 / LIVE.tab 已变，跳过（不覆盖新 tab）。 */
@@ -6998,7 +7045,11 @@ function insPareto(){
 
 /* ---------- 容器 HTML 片段（由各 renderXxx 插入） ---------- */
 function insRequestsHTML(){
-  return '<div class="group"><div class="ghead">网关执行分析 · 请求</div><div class="insight-grid">'
+  return '<div class="group"><div class="ghead">网关执行分析 · 请求</div>'
+    +'<div class="insight-switch" id="insSwitch_requests">'
+      +INS_VIEWS.requests.map(v=>'<button type="button" data-insview="'+v.k+'">'+v.n+'</button>').join("")
+      +'<button type="button" data-insview="all">全部</button>'
+    +'</div><div class="insight-grid">'
     +'<div class="insight-card full" id="insHourly">'
       +'<div class="insight-title">请求数·亲和命中·缓存命中（按小时）</div>'
       +'<div class="insight-desc" id="insHourlyDesc"></div>'
@@ -7024,7 +7075,10 @@ function insRequestsHTML(){
     +'</div></div>';
 }
 function insAccountsHTML(){
-  return '<div class="insight-grid" style="margin-top:12px">'
+  return '<div class="insight-switch" id="insSwitch_accounts">'
+    +INS_VIEWS.accounts.map(v=>'<button type="button" data-insview="'+v.k+'">'+v.n+'</button>').join("")
+    +'<button type="button" data-insview="all">全部</button>'
+    +'</div><div class="insight-grid" style="margin-top:12px">'
     +'<div class="insight-card" id="insBalance">'
       +'<div class="insight-title">账号余额/消耗</div>'
       +'<div class="insight-desc" id="insBalanceDesc"></div>'
@@ -7055,6 +7109,15 @@ function insRoutesHTML(){
 }
 /* 交互绑定：一次绑定，切 tab 重绘 DOM 后重新查询绑定（每次 renderXxx 调一次）。 */
 function bindInsights(scope){
+  // R2.88：先定默认视图（桌面全部/手机第一张）再立即应用初始显隐，避免先闪一下全图。
+  insViewInit(scope); insApplyView(scope);
+  // 分组切换标签——只切 DOM 显隐 + resize，不重拉数据、不 dispose 实例。
+  document.querySelectorAll("#insSwitch_"+scope+" [data-insview]").forEach(b=>{
+    b.onclick=()=>{
+      INS.ui.viewFor[scope]=b.dataset.insview==="all"?"all":b.dataset.insview;
+      insApplyView(scope);
+    };
+  });
   if(scope==="requests"){
     const hs=document.getElementById("insHourlySel");
     if(hs) hs.onchange=e=>{ INS.ui.hourLabel=e.target.value; INS.ui.drillDay=null; loadInsights("requests"); };

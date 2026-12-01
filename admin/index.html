@@ -6570,6 +6570,7 @@ async function refreshChip(){
    进入对应 tab 才请求（renderXxx 末尾调 loadInsights），实时刷新只更新数据不重建实例。 */
 const INS={
   data:null,                 // /insights 原始返回
+  allAccounts:[],            // 全量账号 display（label=__all__ 时更新）；①下拉选项用，避免筛选后选项塌缩
   charts:{},                 // scope.key -> echarts 实例，重绘前统一 dispose
   // 交互态：账号下拉（①）、余额/消耗（③）、累计指标（④）、模型下拉（⑤）
   ui:{hourLabel:"__all__", balMode:"balance", cumMetric:"token_k", tokenModel:null},
@@ -6583,7 +6584,7 @@ const INS_CUM_COLORS=["#534AB7","#378ADD","#1D9E75","#D85A30","#BA7517","#7F77DD
 const INS_CUM_METRICS=[
   {k:"cum_req",n:"请求数",unit:"次数",fmt:v=>String(Math.round(v))},
   {k:"cum_credit",n:"积分",unit:"积分",fmt:v=>creditText(v)},
-  {k:"cum_token_k",n:"token",unit:"千 token",fmt:v=>tokText(v*1000)},
+  {k:"cum_token_k",n:"token",unit:"token",fmt:v=>tokText(v*1000)},
 ];
 function insDispose(scope){
   // 不传 scope = 释放全部。三个 renderXxx 都是整页 body.innerHTML 重建，
@@ -6626,11 +6627,24 @@ function insScopeAlive(scope){
   const id=INS_SCOPE_EL[scope];
   return !!id && !!document.getElementById(id);
 }
+/* ①账号筛选只对 requests 视图生效：请求页的图都是「全局统计」，单账号过滤有意义；
+   账号页/路由页本身按账号拆分，必须看全量（否则累计图/帕累托只剩一条线没意义）。 */
+function insightsURL(scope){
+  const label=scope==="requests" && INS.ui.hourLabel!=="__all__" ? INS.ui.hourLabel : "__all__";
+  return "insights?days=1&label="+encodeURIComponent(label);
+}
+function insRememberAccounts(d){
+  // 只有全量数据才刷新账号下拉选项库，避免筛选后选项塌缩成单个账号。
+  if(d.label==="__all__" && (d.accounts||[]).length){
+    INS.allAccounts=d.accounts.map(a=>a.display);
+  }
+}
 async function loadInsights(scope){
   let d=null;
-  try{ d=await getJSON("insights?days=1"); }catch(e){ return; }
+  try{ d=await getJSON(insightsURL(scope)); }catch(e){ return; }
   if(!d||!d.ok) return;
   INS.data=d;
+  insRememberAccounts(d);
   // 模型下拉默认 = 请求数最多的模型（token_buckets.by_model 已按 n 降序）
   const models=Object.keys(d.token_buckets?.by_model||{});
   if(models.length && !models.includes(INS.ui.tokenModel)) INS.ui.tokenModel=models[0];
@@ -6647,9 +6661,10 @@ function renderInsightScope(scope){
 async function refreshInsights(scope){
   if(!INS.data) return;
   let d=null;
-  try{ d=await getJSON("insights?days=1"); }catch(e){ return; }
+  try{ d=await getJSON(insightsURL(scope)); }catch(e){ return; }
   if(!d||!d.ok) return;
   INS.data=d;
+  insRememberAccounts(d);
   if(insScopeAlive(scope)) renderInsightScope(scope);
 }
 
@@ -6657,7 +6672,8 @@ async function refreshInsights(scope){
 function insHourly(){
   const box=document.getElementById("insHourly"); if(!box||!INS.data) return;
   const d=INS.data, th=swTheme();
-  const labels=(d.accounts||[]).map(a=>a.display);
+  // 下拉选项用全量账号缓存：筛选到单账号时 d.accounts 只有 1 条，直接用会导致选项塌缩。
+  const labels=INS.allAccounts.length?INS.allAccounts:(d.accounts||[]).map(a=>a.display);
   const sel=box.querySelector("#insHourlySel");
   if(sel){
     const cur=INS.ui.hourLabel;
@@ -6672,7 +6688,8 @@ function insHourly(){
   ]);
   const chartBox=box.querySelector("#insHourlyChart");
   const desc=box.querySelector("#insHourlyDesc");
-  if(desc) desc.textContent="横轴＝北京时间小时；纵轴＝次数。只显示有请求的小时。范围 "+d.range.from+" ～ "+d.range.to+"。";
+  const scopeTxt=INS.ui.hourLabel==="__all__"?"全部账号":"账号 "+INS.ui.hourLabel;
+  if(desc) desc.textContent="横轴＝北京时间小时；纵轴＝次数。只显示有请求的小时。范围 "+d.range.from+" ～ "+d.range.to+"。当前＝"+scopeTxt+"。";
   if(!(d.hours||[]).length){ insClear("requests","hourly",chartBox); return; }
   const c=insChart("requests","hourly",chartBox,th);
   c.setOption({
@@ -6729,6 +6746,9 @@ function insToken(){
   const d=INS.data, th=swTheme();
   const byModel=d.token_buckets?.by_model||{};
   const models=Object.keys(byModel);
+  // 每次渲染都校验当前模型是否还在集合里（实时刷新可能增删模型），
+  // 不在则回退到请求数最多的模型，保证下拉选中项与图表数据始终一致。
+  if(models.length && !models.includes(INS.ui.tokenModel)) INS.ui.tokenModel=models[0];
   const sel=box.querySelector("#insTokenSel");
   if(sel){
     sel.innerHTML=models.map(m=>'<option value="'+esc(m)+'"'+(m===INS.ui.tokenModel?" selected":"")+'>'+esc(m)+'（'+(byModel[m].n||0)+' 次）</option>').join("");

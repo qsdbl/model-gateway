@@ -6613,18 +6613,25 @@ function insClear(scope,key,chartBox){
 }
 
 /* 拉数据：只在进入对应 tab 调用；scope 决定拉完渲染哪些图。失败保留旧数据。
-   快速连切 tab 时不丢请求：每次调用都发请求，用序号保证只有最后一次的 scope 渲染
-   （旧请求返回时容器已被重建/或已切走，渲染它反而会在错误 tab 里 init 实例）。 */
+   快速连切 tab 不丢请求：每次调用都发请求，返回时按「该 scope 的容器是否还在文档」
+   决定是否渲染——容器在（用户当前正停留在该 tab）就画，不在就跳过。这样并发请求
+   各画各的 tab，最后停留的 tab 其请求返回时容器必然在，一定会被渲染。
+   不能全局序号互相作废：实时刷新与切 tab 共用序号时，最后一个作废前面所有请求，
+   若它自己又失败/被作废就全丢（线上极速连切曾复现 keys=[]）。 */
+const INS_SCOPE_EL={requests:"insHourly",accounts:"insBalance",routes:"insPareto"};
+function insScopeAlive(scope){
+  const id=INS_SCOPE_EL[scope];
+  return !!id && !!document.getElementById(id);
+}
 async function loadInsights(scope){
-  const seq=(INS.seq=(INS.seq||0)+1);
   let d=null;
   try{ d=await getJSON("insights?days=1"); }catch(e){ return; }
-  if(!d||!d.ok || seq!==INS.seq) return;   // 被更新的切 tab 请求取代
+  if(!d||!d.ok) return;
   INS.data=d;
   // 模型下拉默认 = 请求数最多的模型（token_buckets.by_model 已按 n 降序）
   const models=Object.keys(d.token_buckets?.by_model||{});
   if(models.length && !models.includes(INS.ui.tokenModel)) INS.ui.tokenModel=models[0];
-  renderInsightScope(scope);
+  if(insScopeAlive(scope)) renderInsightScope(scope);
 }
 function renderInsightScope(scope){
   if(!INS.data) return;
@@ -6633,15 +6640,14 @@ function renderInsightScope(scope){
   else if(scope==="routes"){ insPareto(); }
 }
 /* 实时刷新用：只重拉数据 + 局部重绘，不重建容器（容器由 renderXxx 建）。
-   同样用序号保护：若期间切了 tab（有更新的 loadInsights），本次结果作废。 */
+   若期间切了 tab，该 scope 容器已不在文档，跳过渲染（不覆盖新 tab）。 */
 async function refreshInsights(scope){
   if(!INS.data) return;
-  const seq=(INS.seq=(INS.seq||0)+1);
   let d=null;
   try{ d=await getJSON("insights?days=1"); }catch(e){ return; }
-  if(!d||!d.ok || seq!==INS.seq) return;
+  if(!d||!d.ok) return;
   INS.data=d;
-  renderInsightScope(scope);
+  if(insScopeAlive(scope)) renderInsightScope(scope);
 }
 
 /* ---------- ① 请求数·亲和命中·缓存命中（按小时） ---------- */

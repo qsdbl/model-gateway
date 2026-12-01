@@ -126,6 +126,16 @@ def free_pool_exhausted() -> tuple[bool, str]:
         return False, ""
     pairs = h.get("free_pairs")
     status = f"{pairs}/{h.get('free_capacity')} 可用" if pairs is not None else ""
+    # R2.80：防御「假耗尽」。价格曲线缓存抖动时，官方免费模型的 est_cost 会
+    # 全变 None，_pool_health 据此把 free_pairs 算成 0 —— 但这是**数据缺失**，
+    # 不是真的所有账号额度用完。forecast 用 free_pricing_missing 专门标记这种
+    # 情况（见 forecast.py 的 2026-11-21 抖动事故注释），而这里以前没检查它，
+    # 于是误发「免费池已耗尽」邮件；用户打开页面时缓存已恢复，看到满池 8/8，
+    # 两边对不上。取数异常宁可不发，绝不误报耗尽。
+    # 真耗尽时 6004 账号被冷却剔除、pool 里没有该模型条目，missing_free 为空，
+    # 所以这个防御不会误伤真实耗尽告警。
+    if h.get("free_pricing_missing"):
+        return False, status
     return (pairs == 0), status
 
 

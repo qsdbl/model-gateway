@@ -721,10 +721,9 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
   /* R2.67：积分/token 标签较宽（如 277.17），相邻高柱会糊成一团——加不透明
      背景让后来者盖住前者，且给圆角内边距与折线标签 .hlinepk 同款。 */
   background:var(--surface);padding:0 3px;border-radius:3px}
-/* R2.68：交错 —— 标注柱按序号奇偶上下错开，避免水平重叠。
-   偶数序号上移 20px（原 11px 间距不够，相邻高柱标签仍糊在一起）；
-   .hbars 顶部留白同步从 34px 加到 46px 容纳上移的标签。 */
-.hbarpk.stagger{transform:translateX(-50%) translateY(-20px)}
+/* R2.80：交错 —— 只有「相邻的连续标注柱」才上下错开；上移量 20→15px
+   （标签行高 14px，15px 刚好不重叠且不过分脱节），顶部留白 46→36px。 */
+.hbarpk.stagger{transform:translateX(-50%) translateY(-15px)}
 .hlinepk{position:absolute;transform:translate(-50%,-125%);white-space:nowrap;pointer-events:none;
   font-size:11px;line-height:14px;font-weight:700;color:var(--accent);
   padding:0 3px;border-radius:3px;background:var(--surface)}
@@ -738,8 +737,8 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
 .hlinehit button:hover{background:color-mix(in srgb,var(--accent) 12%,transparent)}
 /* R2.23：折线选中态只保留淡底高亮；竖线已去掉（用户反馈中间那条竖线多余）。 */
 .hlinehit button[aria-pressed="true"]{background:color-mix(in srgb,var(--accent) 10%,transparent)}
-/* R2.68：顶部留白 34→46px，容纳交错上移的标签（.hbarpk.stagger 上移 20px）。 */
-.hbars{display:flex;align-items:flex-end;gap:2px;height:54px;margin-top:46px}
+/* R2.80：顶部留白 46→36px（交错上移收到 15px），避免标签离柱体过高。 */
+.hbars{display:flex;align-items:flex-end;gap:2px;height:54px;margin-top:36px}
 .hbars button{flex:1 1 0;min-width:0;height:100%;padding:0;border:0;background:none;cursor:pointer;
   display:flex;align-items:flex-end}
 /* R2.57：全部模式 stacked 柱必须上下堆叠（low 在下/high 在上）。
@@ -1977,6 +1976,12 @@ function modelRow(x){
   const ds=dispatchStateOf(x.model_name);
   if(ds==="perm") badges.push(`<span class="pill err">已停用</span>`);
   else if(ds==="temp") badges.push(`<span class="pill warn">临时禁用</span>`);
+  /* R2.80：本档手动置顶/锁定徽标。原来置顶后只弹 toast，页面没有任何
+     视觉变化（active 对勾走的是「最近一次真实调用」口径，没新请求时不会
+     移到刚置顶的模型上），用户以为没生效。这里直接跟随 manual_model，
+     点完立即出现，和「最近调用」的对勾彻底分开。 */
+  if(M.manualModel && String(x.model_name).toLowerCase()===String(M.manualModel).toLowerCase())
+    badges.push(`<span class="pill info">已置顶</span>`);
   const right=x.active?'<span class="tick">✓</span>'
     :`<span class="pill ${g==="free"?"ok":(g==="high"?"err":"plain")}">${esc(priceText(x))}</span>`;
   const subHTML=sub.length?`<div class="rsub">${esc(sub.join(" · "))}</div>`:"";
@@ -2043,23 +2048,19 @@ function paintModels(){
       if(g.price_factor==null) g.price_factor=it.price_factor;
     }
     groups.sort((a,b)=>b.last_at-a.last_at);
-    // 当前正在被调用的模型 = 模型列表的对勾口径（M.active），随 5 秒刷新一起更新
-    const activeModel=M.active&&M.active.model_name;
-    /* R2.55：口径统一 —— 对勾 = 最近一次真实调用的模型（后端 active 已从
-       recent_schedule 取最后一条真实请求，与日志「Token 调用记录」同一口径）。
-       本区展示的就是真实调度历史，对勾落在其中最近用过的那一行，用户不再困惑
-       「日志里用的模型 vs 模型页勾选」对不上。 */
-    const lastUsedModel=groups[0]&&groups[0].model;  // 仍保留：无 active 时的兜底显示
+    /* R2.80：本区是「最近 N 分钟真实调度」历史，不是锁定状态。旧版这里用 ✓
+       标 groups[0]（最近一次调用），每 5 秒刷新时随着轮转在 hy4flash / deepseek
+       之间来回跳——用户把 ✓ 当成「已锁定」，于是取消锁定后仍看到它闪，以为没清掉。
+       现在彻底去掉 ✓（✓ 只留给模型列表的「当前选中」语义），改用文字角标
+       「最近调用」，并只标一条（groups[0]，已按 last_at 排序），语义不歧义。 */
+    const lastUsedModel=groups[0]&&groups[0].model;
     const rowsHtml=groups.slice(0,8).map(g=>{
       const inPool=!!g.is_free_pool;
       let price;
       if(inPool) price="免费";
       else if(g.price_factor!=null) price=num(g.price_factor)+"x";
       const pill=price?`<span class="pill ${inPool?"free":"info"}">${esc(price)}</span>`:"";
-      const tick=(activeModel&&g.model===activeModel)?'<span class="tick" title="当前实际使用的模型（与日志同一口径，每 5 秒刷新）">✓</span>':"";
-      /* R2.55：对勾已代表最近真实调用，不再单列「刚用过」徽章（语义重复）。
-         仅当后端没给出 active（如窗口内无请求且预览也拿不到）时，兜底标一下最近用过。 */
-      const lastUsed=(!activeModel&&g.model===lastUsedModel)?'<span class="justused" title="最近一次真实使用的模型">刚用过</span>':"";
+      const lastUsed=(g.model===lastUsedModel)?'<span class="justused" title="本窗口内最近一次真实调用的模型（非锁定；锁定请看模型列表的「已置顶」标记）">最近调用</span>':"";
       const accts=g.accts.slice().sort((a,b)=>(b.last_at||0)-(a.last_at||0)).map(a=>{
         const at=a.last_at?` · ${hhmmss(a.last_at)}`:"";
         // R2.49：当前冷却/429 的账号标红并写明原因，与仍可用账号区分。
@@ -2083,10 +2084,10 @@ function paintModels(){
         : (dstate==="temp"
           ? `<button type="button" class="banbtn on" data-banmodel="${esc(g.model)}" data-banact="restore" title="已临时禁用，点击恢复">已禁用</button>`
           : `<button type="button" class="banbtn" data-banmodel="${esc(g.model)}" data-banact="pick" title="禁用该模型">禁用</button>`);
-      return `<div class="row${tick?" active":""}"><div class="rmain">
+      return `<div class="row"><div class="rmain">
         <div class="rtitle" title="${esc(g.model)}">${platBadge(g.platform)} ${esc(modelDisp(g.model))} ${pill}${many}${lastUsed}</div>
         <div class="sched-accts">${accts}</div>
-      </div><div class="rright rr-act">${tick}${banBtn}</div></div>`;
+      </div><div class="rright rr-act">${banBtn}</div></div>`;
     }).join("");
     h+=`<div class="group"><div class="ghead">最近 ${win} 分钟 · 实际调度</div><div class="card">
       ${rowsHtml}
@@ -2836,13 +2837,18 @@ function hoursHTML(label,d){
         inner=`<i style="height:${hgt}px"></i>`;
       }
       const tip=showBoth?`${h.hour}:00 · low ${met.fmt(mval(h,"low"))} / high ${met.fmt(mval(h,"high"))}`:`${h.hour}:00 · ${met.fmt(v)}`;
-      /* R2.68：标注柱按「标注序号」奇偶交错（第1根贴顶、第2根上移、第3根贴顶…）。
-         R2.67 旧逻辑只看「紧邻前一根是不是 peak」，连续三个 peak 时第2、3根会
-         一起上移、仍然重叠——这正是用户说「拉开机位还不够」的根因。改为按序号
-         奇偶，任意相邻两根标注柱必然一高一低；间距 11→20px 进一步拉开。 */
+      /* R2.80：数值标签布局修正。
+         旧逻辑按「全序列第几个标注柱」奇偶交错：即使两个标注柱在轴上隔得很远
+         （如 02 时和 20 时）后者也被上移 20px，视觉上「离得很高」；而顶部留白
+         46px + 20px 上移又让标签与柱体脱节，部分矮柱标签反而压进柱体。
+         新逻辑：只数「当前这一段连续标注柱内」的序号——标注柱不相邻时各自贴顶
+         （不需要错开）；真相邻时块内第 1/3/5 根贴顶、第 2/4 根上移，任意相邻
+         两根必然一高一低。上移量收到 15px（标签行高 14px，刚好不重叠），
+         顶部留白同步收到 36px。 */
       const i=shownHourList.indexOf(h.hour);
-      const peakSeq=shownHourList.slice(0,i+1).filter(hr=>peakOf(hr)).length;
-      const staggerCls=(isPeak&&peakSeq%2===0)?" stagger":"";
+      let run=0;
+      for(let j=i; j>=0 && peakOf(shownHourList[j]); j--) run++;
+      const staggerCls=(isPeak && run%2===0)?" stagger":"";
       return `<button type="button" data-hour="${h.hour}" class="${h.errors?"haserr":""} ${showBoth?"stacked":""}"
         aria-pressed="${sel===h.hour}" aria-label="${h.hour} 点 ${met.fmt(v)}"
         title="${tip}">${inner}${

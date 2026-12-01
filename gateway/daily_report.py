@@ -164,6 +164,20 @@ def _collect_one(platform: str, label: str, path: Path) -> dict[str, Any]:
             e["streak"] = st.get("streak")
     if e["available"] is None:
         e["available"] = signin.wb_available(cred)
+    # R2.80：签到刚入账时上游 TotalCredits 有缓存延迟——日报在签到成功后立刻查
+    # 余额，可能拿到签到前的旧值 0；用户稍后在账号页（fetch_billing，同一接口）
+    # 看时缓存已刷新成 100，于是「邮件说 0、页面说 100」对不上。
+    # 处理：刚签到成功却读到 0/负数时短间隔重试两次取刷新后的真值；仍为 0 则
+    # 标 balance_stale，邮件里如实写「同步中（刚入账 +N）」，绝不猜数字冒充余额。
+    if ok and e["available"] is not None and e["available"] <= 0:
+        for _ in range(2):
+            time.sleep(1.5)
+            retry_val = signin.wb_available(cred)
+            if retry_val is not None and retry_val > 0:
+                e["available"] = retry_val
+                break
+        else:
+            e["balance_stale"] = True
     return e
 
 
@@ -251,7 +265,12 @@ def render_rows(entries: list[dict[str, Any]]) -> str:
         label, color, bg = STATUS_STYLE[e["status"]]
         parts = []
         if e.get("available") is not None:
-            parts.append("剩余可用 %s" % _fmt_num(e["available"]))
+            if e.get("balance_stale"):
+                # R2.80：刚签到 +100 但余额接口仍返回旧值 0（上游缓存延迟），
+                # 如实标注「同步中」，不把过期值当可用余额报给用户。
+                parts.append("可用余额同步中（刚签到 %s 尚未入账显示）" % _gain_text(e))
+            else:
+                parts.append("剩余可用 %s" % _fmt_num(e["available"]))
         parts.append(_gain_text(e))
         if e.get("streak") is not None:
             parts.append("连签 %s 天" % _fmt_num(e["streak"]))

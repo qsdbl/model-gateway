@@ -64,7 +64,11 @@ CREATE TABLE IF NOT EXISTS requests (
     token_estimate  INTEGER,                    -- Token 估算（非账单）
     price_factor    REAL,                       -- 目录倍率（非扣费）
     actual_credit   REAL,                       -- 可取得的真实扣费；NULL=未知
-    payload         TEXT                        -- 请求摘要(脱敏)，不含凭据
+    payload         TEXT,                       -- 请求摘要(脱敏)，不含凭据
+    -- R2.80 慢请求诊断：首个实质内容帧时延 / 相邻实质内容帧最大间隔（毫秒）
+    -- 心跳帧不算（否则测到的是心跳间隔而非内容停滞）。NULL=没观测到内容帧。
+    ttfb_ms         INTEGER,
+    max_gap_ms      INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_requests_created ON requests(created_at);
@@ -340,6 +344,13 @@ class Store:
         # NULL=上游没给/老数据；0=真实没命中；>0=命中。语义不同，别把 NULL 当 0。
         if "cached_tokens" not in req_cols:
             self._conn.execute("ALTER TABLE requests ADD COLUMN cached_tokens INTEGER")
+        # R2.80：慢请求诊断字段。首个实质内容帧时延 / 相邻内容帧最大间隔（毫秒），
+        # 心跳与 usage 帧不算。NULL=请求没产出内容帧（如断流在预热阶段），
+        # 与「0 毫秒命中」语义不同，别混用。
+        if "ttfb_ms" not in req_cols:
+            self._conn.execute("ALTER TABLE requests ADD COLUMN ttfb_ms INTEGER")
+        if "max_gap_ms" not in req_cols:
+            self._conn.execute("ALTER TABLE requests ADD COLUMN max_gap_ms INTEGER")
         # R2.20/R2.33：额度监控表列迁移。旧库的 quota_snapshots 缺列会报
         # "table quota_snapshots has no column named claim_active"（08:20 实测踩到）。
         # 原写法 `if quota_cols and ...` 依赖表已存在；改成按 columns 定义表驱动、
@@ -422,6 +433,8 @@ class Store:
         actual_credit: float | None = None,
         prompt_tokens: int | None = None,
         cached_tokens: int | None = None,
+        ttfb_ms: int | None = None,
+        max_gap_ms: int | None = None,
     ) -> None:
         with self._tx() as c:
             # R2.22：路由字段（platform/model_name/account_label/choose_reason）用
@@ -433,12 +446,13 @@ class Store:
                      account_label=COALESCE(?,account_label),
                      choose_reason=COALESCE(?,choose_reason),
                      error=?, latency_ms=?, token_estimate=?,
-                     price_factor=?, actual_credit=?, prompt_tokens=?, cached_tokens=?
+                     price_factor=?, actual_credit=?, prompt_tokens=?, cached_tokens=?,
+                     ttfb_ms=?, max_gap_ms=?
                    WHERE id=?""",
                 (
                     status, platform, model_name, account_label, choose_reason,
                     error, latency_ms, token_estimate, price_factor, actual_credit,
-                    prompt_tokens, cached_tokens, req_id,
+                    prompt_tokens, cached_tokens, ttfb_ms, max_gap_ms, req_id,
                 ),
             )
 

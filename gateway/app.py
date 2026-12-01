@@ -906,6 +906,11 @@ async def chat_completions(request: Request) -> Any:
             real_prompt_tokens: int | None = None
             # R2.75：本次命中 prompt cache 的输入 token（上游 usage 给的真实值）
             real_cached_tokens: int | None = None
+            # R2.80：慢请求诊断——首个实质内容帧时延 / 相邻内容帧最大间隔。
+            # 心跳/usage/finish 都不算（否则测到的是心跳节奏而非内容停滞）。
+            # 每次候选尝试重置，finalize 落最后一次的值（换号后即最终候选的节奏）。
+            diag_ttfb_ms: int | None = None
+            diag_max_gap_ms: int | None = None
             # P35：候选按优先级排好，逐个尝试。**只在还没吐出任何内容时**才能换号
             # —— 已经发出去的半截回答收不回来，换号只会拼出两段不相干的内容。
             cands = list(plan.candidates)
@@ -922,6 +927,8 @@ async def chat_completions(request: Request) -> Any:
                     produced = False
                     completed = False
                     finish_seen = False   # R2.40：收到非空 finish_reason = 内容已完整
+                    # R2.80：每个候选独立计时，换号后重新开始量这个候选的节奏。
+                    last_content_at: float | None = None
                     # R2.48/51：断流诊断——只记录帧统计，绝不参与成功/失败判定。
                     frame_diag: list[str] = []       # 最后 6 帧标签
                     frame_idx = 0                     # 总帧序号
@@ -979,6 +986,18 @@ async def chat_completions(request: Request) -> Any:
                             # 仍保持 produced=True → 不换号（半截内容收不回来）。
                             if chunk_has_content(chunk):
                                 produced = True
+                                # R2.80：只量实质内容帧——首帧时延=从请求开始到第一个
+                                # content/reasoning/tool 帧；最大间隔=相邻内容帧间最长
+                                # 停顿。心跳帧被排除，避免把「心脏在跳但内容停滞」误判
+                                # 成正常。纯观测，绝不参与成功/失败或换号判据。
+                                _now = time.monotonic()
+                                if last_content_at is None:
+                                    diag_ttfb_ms = int((_now - started) * 1000)
+                                else:
+                                    _gap = int((_now - last_content_at) * 1000)
+                                    if diag_max_gap_ms is None or _gap > diag_max_gap_ms:
+                                        diag_max_gap_ms = _gap
+                                last_content_at = _now
                             last_event_at = time.monotonic()
                             yield chunk
                         else:
@@ -999,6 +1018,7 @@ async def chat_completions(request: Request) -> Any:
                                 f"content_chars={content_chars} content_frames={content_frames} "
                                 f"last_content_idx={last_content_idx} "
                                 f"reasoning_chars={reasoning_chars} reasoning_frames={reasoning_frames} "
+                                f"ttfb_ms={diag_ttfb_ms} max_gap_ms={diag_max_gap_ms} "
                                 f"first={first_label or '(none)'} "
                                 f"tail={'|'.join(frame_diag) or '(none)'} "
                                 f"err={e.reason[:60]}",
@@ -1100,6 +1120,8 @@ async def chat_completions(request: Request) -> Any:
                     actual_credit=actual_credit,
                     prompt_tokens=real_prompt_tokens,
                     cached_tokens=real_cached_tokens,
+                    ttfb_ms=diag_ttfb_ms,
+                    max_gap_ms=diag_max_gap_ms,
                 )
 
         # 客户端断开（取消）时也要落记录：用后台任务兜底在该流被 GC 前处理

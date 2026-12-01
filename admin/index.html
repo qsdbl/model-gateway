@@ -6601,7 +6601,26 @@ function insViewInit(scope){
   if(INS.ui.viewFor[scope]==null) INS.ui.viewFor[scope]=insDefaultView(scope);
 }
 /* 应用视图切换：只切 DOM 显隐，不 dispose 实例；显示后 resize() 保险。 */
-function insApplyView(scope){
+const INS_CHART_KEY={insHourly:"requests:hourly",insLatency:"requests:latency",insToken:"requests:token",
+  insBalance:"accounts:balance",insCumulative:"accounts:cumulative",insPareto:"routes:pareto"};
+const INS_RENDER={insHourly:()=>insHourly(),insLatency:()=>insLatency(),insToken:()=>insToken(),
+  insBalance:()=>insBalance(),insCumulative:()=>insCumulative(),insPareto:()=>insPareto()};
+/* 重渲染某 scope 当前可见的图：容器由 hidden 变可见后，按新宽度重算窄屏判据
+   （interval/rotate 写死在 option 里，resize() 不会重算），再 resize 实例。
+   用于「切换标签显示」和「窗口缩放」两个场景。 */
+function insRerenderVisible(scope){
+  const d=INS.dataByScope[scope]; if(!d) return;
+  if(typeof LIVE!=="undefined" && LIVE.tab!==scope) return;
+  INS.data=d;
+  (INS_VIEWS[scope]||[]).forEach(v=>{
+    const el=document.getElementById(v.k);
+    if(el && !el.hidden && typeof INS_RENDER[v.k]==="function"){
+      INS_RENDER[v.k]();
+      const c=INS.charts[INS_CHART_KEY[v.k]]; if(c) try{c.resize();}catch(e){}
+    }
+  });
+}
+function insApplyView(scope,rerender){
   const cur=INS.ui.viewFor[scope]||"all";
   const vs=INS_VIEWS[scope]||[];
   vs.forEach(v=>{
@@ -6609,11 +6628,11 @@ function insApplyView(scope){
     if(el) el.hidden=!(cur==="all"||cur===v.k);
   });
   box_switch_buttons(scope,cur);
-  // 显示出来的图 resize 一次（容器从 hidden 变可见后重新量宽）。
+  // 切换标签时 rerender=true：刚显示的图按新宽度重算 option，避免沿用隐藏期的窄屏刻度。
+  if(rerender){ insRerenderVisible(scope); return; }
+  // 数据渲染流程里rerender=false：图刚渲染过，只 resize 一次量宽即可。
   vs.filter(v=>cur==="all"||cur===v.k).forEach(v=>{
-    const id={insHourly:"requests:hourly",insLatency:"requests:latency",insToken:"requests:token",
-              insBalance:"accounts:balance",insCumulative:"accounts:cumulative",insPareto:"routes:pareto"}[v.k];
-    const c=INS.charts[id]; if(c) try{c.resize();}catch(e){}
+    const c=INS.charts[INS_CHART_KEY[v.k]]; if(c) try{c.resize();}catch(e){}
   });
 }
 function box_switch_buttons(scope,cur){
@@ -6679,6 +6698,17 @@ function insChart(scope,key,el,th){
   if(INS.charts[k]) return INS.charts[k];
   INS.charts[k]=echarts.init(el,th.dark?"dark":null);
   return INS.charts[k];
+}
+/* R2.89 窄屏判据：容器隐藏时 clientWidth=0 会被误判成窄屏（刻度按窄屏写死进
+   option，切回显示后 resize() 不会重算 interval/rotate → 永久歪斜）。改为：
+   可见时记录真实宽度按实测判；隐藏时用上次可见宽度（再退到视口）兜底，保证
+   切换器 + 5 秒实时刷新组合下判据一致。 */
+INS._lastW={};
+function insNarrow(chartBox,key){
+  let w=chartBox?chartBox.clientWidth:0;
+  if(w) INS._lastW[key]=w;
+  else w=INS._lastW[key]||window.innerWidth;
+  return w<520;
 }
 function insLegend(items,compact){
   return '<div class="insight-legend'+(compact?" compact":"")+'">'+items.map(x=>
@@ -6803,9 +6833,13 @@ function insHourly(){
   const viewTxt=drilling?("下钻 "+INS.ui.drillDay+" 的小时分布"):(INS.ui.span>1?("近"+INS.ui.span+"天 · 按天聚合"):"近1天 · 按小时");
   const hint=INS.ui.span>1&&!drilling?"；点柱子可下钻到某天 24 小时":"";
   if(desc) desc.textContent="横轴＝北京时间"+unit+"；纵轴＝次数。范围 "+d.range.from+" ～ "+d.range.to+"。当前＝"+scopeTxt+" · "+viewTxt+hint+"。";
-  if(!g.labels.length){ insClear("requests","hourly",chartBox); return; }
+  if(!g.labels.length){
+    insClear("requests","hourly",chartBox);
+    const lgEmpty=box.querySelector("#insHourlyLegend"); if(lgEmpty) lgEmpty.innerHTML="";
+    return;
+  }
   // 刻度稀疏：按容器像素宽度决定 label 间隔（手机端自动隔更多），低于阈值只显示部分。
-  const narrow=chartBox.clientWidth<520;
+  const narrow=insNarrow(chartBox,"hourly");
   const step=Math.max(1,Math.ceil(g.labels.length/(narrow?7:16)));
   const c=insChart("requests","hourly",chartBox,th);
   c.setOption({
@@ -6883,13 +6917,17 @@ function insToken(){
   const desc=box.querySelector("#insTokenDesc");
   if(desc) desc.textContent="这里是单次请求实际发送的 prompt 长度（系统提示＋待译文本＋指令），不是模型上下文窗口上限。";
   const chartBox=box.querySelector("#insTokenChart");
-  if(!models.length){ insClear("requests","token",chartBox); return; }
+  if(!models.length){
+    insClear("requests","token",chartBox);
+    const lgEmpty=box.querySelector("#insTokenLegend"); if(lgEmpty) lgEmpty.innerHTML="";
+    return;
+  }
   const m=byModel[INS.ui.tokenModel]||byModel[models[0]];
   const b=m.buckets||{}, shades=["#DCE8F5","#BCD3EC","#8FB6E0","#5B90CD","#2F6FB4","#185FA5"];
   const legend=insLegend([{c:"#5B90CD",t:"每次请求的 prompt token 数；占比＝该区间次数 ÷ 该模型总次数（"+m.n+" 次）"}]);
   const lg=box.querySelector("#insTokenLegend"); if(lg) lg.innerHTML=legend;
   const c=insChart("requests","token",chartBox,th);
-  const narrowT=chartBox.clientWidth<520;
+  const narrowT=insNarrow(chartBox,"token");
   c.setOption({
     backgroundColor:"transparent",
     grid:{left:8,right:16,top:16,bottom:(narrowT?44:48),containLabel:true},
@@ -6970,7 +7008,7 @@ function insCumulative(){
   const chartBox=box.querySelector("#insCumulativeChart");
   if(!(d.hours||[]).length||!accs.length){ insClear("accounts","cumulative",chartBox); return; }
   const c=insChart("accounts","cumulative",chartBox,th);
-  const narrowC=chartBox.clientWidth<520;
+  const narrowC=insNarrow(chartBox,"cumulative");
   const stepC=Math.max(1,Math.ceil((d.hours||[]).length/(narrowC?6:16)));
   c.setOption({
     backgroundColor:"transparent",
@@ -7115,7 +7153,7 @@ function bindInsights(scope){
   document.querySelectorAll("#insSwitch_"+scope+" [data-insview]").forEach(b=>{
     b.onclick=()=>{
       INS.ui.viewFor[scope]=b.dataset.insview==="all"?"all":b.dataset.insview;
-      insApplyView(scope);
+      insApplyView(scope,true);
     };
   });
   if(scope==="requests"){
@@ -7259,11 +7297,16 @@ function armLive(){
   selectTab(QS.get("tab")||"models");
   refreshChip();
   // R2.5：横竖屏/窗口缩放后按新宽度重算流向图/时间轴侧边留白，避免又挤成一竖条。
+  // R2.89：INS 6 图也要按新宽度重算（窄屏间隔/旋转写死在 option，必须重绘而非只 resize）。
   let rsTimer=null;
   window.addEventListener("resize",()=>{
-    if(SW.view==="recent"||!SW.chart) return;
     clearTimeout(rsTimer);
-    rsTimer=setTimeout(()=>{ try{ SW.chart.resize(); swDraw(); }catch(_e){} },150);
+    rsTimer=setTimeout(()=>{
+      if(SW.view!=="recent"&&SW.chart){ try{ SW.chart.resize(); swDraw(); }catch(_e){} }
+      ["requests","accounts","routes"].forEach(s=>{
+        if(insScopeAlive(s)&&INS.dataByScope[s]) insRerenderVisible(s);
+      });
+    },150);
   });
 })();
 </script>

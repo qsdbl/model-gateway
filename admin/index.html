@@ -1128,6 +1128,23 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
   .swrecent-stat{font-size:10px;gap:6px}
   .swrecent-stat>b{font-size:11px}
 }
+/* ============ 网关执行分析（R2.87）6 张图 ============ */
+.insight-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.insight-card{background:var(--surface);border-radius:14px;box-shadow:var(--shadow);padding:16px;min-width:0}
+.insight-card.full{grid-column:1/-1}
+.insight-title{font-size:14px;font-weight:500;color:var(--label);line-height:20px}
+.insight-desc{font-size:12px;line-height:18px;color:var(--label-3);margin-top:4px}
+.insight-ctrl{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}
+.insight-ctrl select{font:inherit;font-size:12px;color:var(--label);background:var(--surface-2);
+  border:1px solid var(--separator);border-radius:7px;padding:4px 8px;max-width:100%}
+.insight-legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:8px}
+.insight-legend .lg{display:inline-flex;align-items:center;gap:6px;font-size:11px;line-height:16px;color:var(--label-2)}
+.insight-legend .sw{width:10px;height:10px;border-radius:3px;flex:0 0 auto}
+.insight-legend .sw.line{height:3px;width:14px;border-radius:2px}
+.insight-chart{width:100%;height:260px;margin-top:8px}
+.insight-chart.tall{height:300px}
+.insight-empty{font-size:12px;color:var(--label-3);padding:24px 0;text-align:center}
+@media(max-width:720px){.insight-grid{grid-template-columns:1fr}.insight-chart{height:240px}}
 </style>
 </head>
 <body>
@@ -3593,8 +3610,11 @@ function renderAccounts(d){
   // R1.1：全账号汇总图表（low/high 叠加 + 维度/图形/模式切换）
   // R1.6：汇总卡片内部加 padding——之前内容（日期/维度按钮、图表、模型分布）
   // 紧贴 card 圆角边框，手机上像贴屏幕。单账号展开区有自己的 padding，不受影响。
+  // R2.87：网关执行分析 ③余额/消耗 + ④累计堆积，嵌入「用量汇总」group 顶部。
+  insDispose("accounts");
   h+='<div class="group"><div class="ghead">用量汇总</div>'
-    +`<div class="card uh-summary-card"><div id="uh-${sid("__all__")}"><div class="uload">加载中…</div></div></div></div>`;
+    + insAccountsHTML()
+    +`<div class="card uh-summary-card" style="margin-top:12px"><div id="uh-${sid("__all__")}"><div class="uload">加载中…</div></div></div></div>`;
   h+='<div class="group"><div class="ghead">账号</div>';
   h+='<div class="card">'+ACC.items.map(accountRow).join("")+'</div></div>';
   h+=addAccountCard();
@@ -3607,6 +3627,8 @@ function renderAccounts(d){
   paintHours("__all__");
   // R1.1：账号行 FREE 角标（哪些账号当前有可用免费模型）
   paintFreeBadges();
+  // R2.87：网关执行分析（进入账号 tab 才请求 /insights）
+  bindInsights("accounts"); loadInsights("accounts");
 }
 
 function bindAccountActions(){
@@ -5445,9 +5467,14 @@ function reqRowsHTML(items){
 function renderRequests(items,sw){
   const body=document.getElementById("body");
   const hist=switchHistoryHTML(sw);
-  if(!items||!items.length){ body.innerHTML=hist+'<div class="empty">还没有请求</div>'; swInitChart(); return; }
-  body.innerHTML=hist+`<div class="group"><div class="ghead">Token 调用记录 · 最近 ${items.length} 条</div><div class="card scroll-list" id="reqList">${reqRowsHTML(items)}</div></div>`;
-  swInitChart();
+  // R2.87：重绘会重建 DOM → 先释放本 tab 的图表实例，避免 canvas 冲突/泄漏
+  insDispose("requests");
+  if(!items||!items.length){
+    body.innerHTML=hist+insRequestsHTML()+'<div class="empty">还没有请求</div>';
+    swInitChart(); bindInsights("requests"); loadInsights("requests"); return;
+  }
+  body.innerHTML=hist+`<div class="group"><div class="ghead">Token 调用记录 · 最近 ${items.length} 条</div><div class="card scroll-list" id="reqList">${reqRowsHTML(items)}</div></div>`+insRequestsHTML();
+  swInitChart(); bindInsights("requests"); loadInsights("requests");
 }
 
 /* ==================== 调度（P37） ==================== */
@@ -5960,8 +5987,12 @@ function renderSchedule(d){
   }
   h+=`</div></div>`;
 
+  // R2.87：网关执行分析 ⑥ 账号负载帕累托（路由 tab，调度图之后）
+  insDispose("routes");
+  h+=insRoutesHTML();
   body.innerHTML=h;
   bindSchedule();
+  loadInsights("routes");
 }
 
 async function saveSchedule(payload){
@@ -6530,6 +6561,395 @@ async function refreshChip(){
   }catch{ document.getElementById("chipModel").textContent="—"; }
 }
 
+/* ==================== 网关执行分析（R2.87） ====================
+   6 张图唯一数据源 = /admin/api/insights，前端不做任何统计、不硬编码。
+   落位：记录 tab 3 张（①②③⑤里①按小时组合、②耗时环、⑤token 分布）、
+        账号 tab 2 张（③余额/消耗、④累计堆积）、路由 tab 1 张（⑥帕累托）。
+   进入对应 tab 才请求（renderXxx 末尾调 loadInsights），实时刷新只更新数据不重建实例。 */
+const INS={
+  data:null,                 // /insights 原始返回
+  loading:false,
+  charts:{},                 // scope.key -> echarts 实例，重绘前统一 dispose
+  // 交互态：账号下拉（①）、余额/消耗（③）、累计指标（④）、模型下拉（⑤）
+  ui:{hourLabel:"__all__", balMode:"balance", cumMetric:"token_k", tokenModel:null},
+};
+const INS_TOKEN_BUCKETS=["<100","100-200","200-500","500-1K","1K-2K",">2K"];
+const INS_LAT_BUCKETS=["<1s","1-2s","2-5s","5-10s","10-30s",">30s"];
+const INS_LAT_COLORS=["#185FA5","#378ADD","#7F77DD","#BA7517","#D85A30","#A32D2D"];
+const INS_CUM_COLORS=["#534AB7","#378ADD","#1D9E75","#D85A30","#BA7517","#7F77DD"];
+const INS_CUM_METRICS=[
+  {k:"cum_req",n:"请求数",unit:"次数",fmt:v=>String(Math.round(v))},
+  {k:"cum_credit",n:"积分",unit:"积分",fmt:v=>creditText(v)},
+  {k:"cum_token_k",n:"token",unit:"千 token",fmt:v=>tokText(v*1000)},
+];
+function insDispose(scope){
+  for(const k of Object.keys(INS.charts)){
+    if(!k.startsWith(scope+":")) continue;
+    try{ INS.charts[k].dispose(); }catch(e){}
+    delete INS.charts[k];
+  }
+}
+function insChart(scope,key,el,th){
+  const k=scope+":"+key;
+  // 复用实例：实时刷新只 setOption 更新数据，不 dispose 重建（避免闪烁/泄漏）。
+  // DOM 被 renderXxx 重建时由 insDispose(scope) 统一清理旧引用。
+  if(INS.charts[k]) return INS.charts[k];
+  INS.charts[k]=echarts.init(el,th.dark?"dark":null);
+  return INS.charts[k];
+}
+function insLegend(items){
+  return '<div class="insight-legend">'+items.map(x=>
+    '<span class="lg"><i class="sw '+(x.line?"line":"")+'" style="background:'+x.c+'"></i>'+x.t+'</span>'
+  ).join("")+'</div>';
+}
+function insEmpty(){ return '<div class="insight-empty">这个时间窗口还没有请求数据</div>'; }
+/* 容器被空态替换时，先释放对应实例，避免下次有数据时 init 到已移除的 canvas。 */
+function insClear(scope,key,chartBox){
+  const k=scope+":"+key;
+  if(INS.charts[k]){ try{ INS.charts[k].dispose(); }catch(e){} delete INS.charts[k]; }
+  chartBox.innerHTML=insEmpty();
+}
+
+/* 拉数据：只在进入对应 tab 调用；scope 决定拉完渲染哪些图。失败保留旧数据。 */
+async function loadInsights(scope){
+  if(INS.loading) return;
+  INS.loading=true;
+  let d=null;
+  try{ d=await getJSON("insights?days=1"); }catch(e){ INS.loading=false; return; }
+  INS.loading=false;
+  if(!d||!d.ok) return;
+  INS.data=d;
+  // 模型下拉默认 = 请求数最多的模型（token_buckets.by_model 已按 n 降序）
+  const models=Object.keys(d.token_buckets?.by_model||{});
+  if(models.length && !models.includes(INS.ui.tokenModel)) INS.ui.tokenModel=models[0];
+  renderInsightScope(scope);
+}
+function renderInsightScope(scope){
+  if(!INS.data) return;
+  if(scope==="requests"){ insHourly(); insLatency(); insToken(); }
+  else if(scope==="accounts"){ insBalance(); insCumulative(); }
+  else if(scope==="routes"){ insPareto(); }
+}
+/* 实时刷新用：只重拉数据 + 局部重绘，不重建容器（容器由 renderXxx 建）。 */
+async function refreshInsights(scope){
+  if(!INS.data) return;
+  let d=null;
+  try{ d=await getJSON("insights?days=1"); }catch(e){ return; }
+  if(!d||!d.ok) return;
+  INS.data=d;
+  renderInsightScope(scope);
+}
+
+/* ---------- ① 请求数·亲和命中·缓存命中（按小时） ---------- */
+function insHourly(){
+  const box=document.getElementById("insHourly"); if(!box||!INS.data) return;
+  const d=INS.data, th=swTheme();
+  const labels=(d.accounts||[]).map(a=>a.display);
+  const sel=box.querySelector("#insHourlySel");
+  if(sel){
+    const cur=INS.ui.hourLabel;
+    sel.innerHTML='<option value="__all__">全部账号</option>'+
+      labels.map(l=>'<option value="'+esc(l)+'"'+(l===cur?" selected":"")+'>'+esc(l)+'</option>').join("");
+    sel.value=cur;
+  }
+  const legend=insLegend([
+    {c:"rgba(55,138,221,0.45)",t:"请求数＝该小时发出的请求总数"},
+    {c:"#534AB7",line:1,t:"亲和命中＝复用上次账号/模型的请求"},
+    {c:"#0F6E56",line:1,t:"缓存命中＝命中 prompt 缓存的请求"},
+  ]);
+  const chartBox=box.querySelector("#insHourlyChart");
+  const desc=box.querySelector("#insHourlyDesc");
+  if(desc) desc.textContent="横轴＝北京时间小时；纵轴＝次数。只显示有请求的小时。范围 "+d.range.from+" ～ "+d.range.to+"。";
+  if(!(d.hours||[]).length){ insClear("requests","hourly",chartBox); return; }
+  const c=insChart("requests","hourly",chartBox,th);
+  c.setOption({
+    backgroundColor:"transparent",
+    grid:{left:8,right:16,top:16,bottom:52,containLabel:true},
+    tooltip:{trigger:"axis",axisPointer:{type:"shadow"}},
+    legend:{show:false},
+    xAxis:{type:"category",data:d.hours,axisLine:{lineStyle:{color:th.grid}},
+      axisLabel:{color:th.sub,fontSize:10,rotate:(d.hours.length>12?40:0),hideOverlap:true}},
+    yAxis:{type:"value",name:"次数",nameTextStyle:{color:th.sub,fontSize:11},
+      axisLine:{lineStyle:{color:th.grid}},splitLine:{lineStyle:{color:th.grid}},
+      axisLabel:{color:th.sub,fontSize:10}},
+    series:[
+      {name:"请求数",type:"bar",data:d.hourly.req,itemStyle:{color:"rgba(55,138,221,0.45)"},barMaxWidth:22},
+      {name:"亲和命中",type:"line",data:d.hourly.aff,smooth:true,symbol:"none",
+        lineStyle:{color:"#534AB7",width:2},itemStyle:{color:"#534AB7"}},
+      {name:"缓存命中",type:"line",data:d.hourly.cache,smooth:true,symbol:"none",
+        lineStyle:{color:"#0F6E56",width:2},itemStyle:{color:"#0F6E56"}},
+    ],
+  },true);
+  // 自定义 HTML 图例挂到图例容器
+  const lg=box.querySelector("#insHourlyLegend"); if(lg) lg.innerHTML=legend;
+}
+
+/* ---------- ② 请求耗时分布（环形） ---------- */
+function insLatency(){
+  const box=document.getElementById("insLatency"); if(!box||!INS.data) return;
+  const d=INS.data, th=swTheme();
+  const b=d.latency_buckets||{}, total=INS_LAT_BUCKETS.reduce((s,k)=>s+(b[k]||0),0);
+  const desc=box.querySelector("#insLatencyDesc");
+  if(desc) desc.textContent="按单次请求耗时分段统计（共 "+total+" 次）。占比＝该段次数 ÷ 总次数。";
+  const legend=insLegend(INS_LAT_BUCKETS.map((k,i)=>({
+    c:INS_LAT_COLORS[i],t:k+"："+(b[k]||0)+" 次（"+(total?((b[k]||0)/total*100).toFixed(1):"0.0")+"%）",
+  })));
+  const lg=box.querySelector("#insLatencyLegend"); if(lg) lg.innerHTML=legend;
+  const chartBox=box.querySelector("#insLatencyChart");
+  if(!total){ insClear("requests","latency",chartBox); return; }
+  const c=insChart("requests","latency",chartBox,th);
+  c.setOption({
+    backgroundColor:"transparent",
+    tooltip:{trigger:"item",formatter:p=>p.name+"<br>"+p.value+" 次 · "+p.percent+"%"},
+    legend:{show:false},
+    series:[{
+      type:"pie",radius:["55%","78%"],center:["50%","52%"],avoidLabelOverlap:true,
+      label:{show:false},labelLine:{show:false},
+      data:INS_LAT_BUCKETS.map((k,i)=>({name:k,value:b[k]||0,itemStyle:{color:INS_LAT_COLORS[i]}})),
+    }],
+  },true);
+}
+
+/* ---------- ⑤ 每次请求的 prompt token 分布 ---------- */
+function insToken(){
+  const box=document.getElementById("insToken"); if(!box||!INS.data) return;
+  const d=INS.data, th=swTheme();
+  const byModel=d.token_buckets?.by_model||{};
+  const models=Object.keys(byModel);
+  const sel=box.querySelector("#insTokenSel");
+  if(sel){
+    sel.innerHTML=models.map(m=>'<option value="'+esc(m)+'"'+(m===INS.ui.tokenModel?" selected":"")+'>'+esc(m)+'（'+(byModel[m].n||0)+' 次）</option>').join("");
+    sel.value=INS.ui.tokenModel||"";
+  }
+  const desc=box.querySelector("#insTokenDesc");
+  if(desc) desc.textContent="这里是单次请求实际发送的 prompt 长度（系统提示＋待译文本＋指令），不是模型上下文窗口上限。";
+  const chartBox=box.querySelector("#insTokenChart");
+  if(!models.length){ insClear("requests","token",chartBox); return; }
+  const m=byModel[INS.ui.tokenModel]||byModel[models[0]];
+  const b=m.buckets||{}, shades=["#DCE8F5","#BCD3EC","#8FB6E0","#5B90CD","#2F6FB4","#185FA5"];
+  const legend=insLegend([{c:"#5B90CD",t:"每次请求的 prompt token 数；占比＝该区间次数 ÷ 该模型总次数（"+m.n+" 次）"}]);
+  const lg=box.querySelector("#insTokenLegend"); if(lg) lg.innerHTML=legend;
+  const c=insChart("requests","token",chartBox,th);
+  c.setOption({
+    backgroundColor:"transparent",
+    grid:{left:8,right:16,top:16,bottom:48,containLabel:true},
+    tooltip:{trigger:"axis",axisPointer:{type:"shadow"},
+      formatter:p=>{const i=p[0].dataIndex,k=INS_TOKEN_BUCKETS[i],v=p[0].value;
+        return k+" token<br>"+v+" 次 · "+(m.n?(v/m.n*100).toFixed(1):"0.0")+"%";}},
+    legend:{show:false},
+    xAxis:{type:"category",data:INS_TOKEN_BUCKETS,axisLine:{lineStyle:{color:th.grid}},
+      axisLabel:{color:th.sub,fontSize:10}},
+    yAxis:{type:"value",name:"次数",nameTextStyle:{color:th.sub,fontSize:11},
+      axisLine:{lineStyle:{color:th.grid}},splitLine:{lineStyle:{color:th.grid}},
+      axisLabel:{color:th.sub,fontSize:10}},
+    series:[{type:"bar",data:INS_TOKEN_BUCKETS.map((k,i)=>b[k]||0),barMaxWidth:40,
+      itemStyle:{color:p=>shades[p.dataIndex]}}],
+  },true);
+}
+
+/* ---------- ③ 账号余额/消耗（横向柱状） ---------- */
+function insBalance(){
+  const box=document.getElementById("insBalance"); if(!box||!INS.data) return;
+  const d=INS.data, th=swTheme();
+  const mode=INS.ui.balMode; // balance | credit
+  const isBal=mode==="balance";
+  // 余额模式：从 account_balances 取（无数据/null 跳过）；消耗模式：从 accounts 取
+  let rows=[];
+  if(isBal){
+    rows=(d.account_balances||[]).filter(b=>b.balance!=null)
+      .map(b=>({name:b.display,v:Number(b.balance)}));
+  }else{
+    rows=(d.accounts||[]).map(a=>({name:a.display,v:Number(a.credit)||0}));
+  }
+  rows.sort((a,b)=>a.v-b.v); // 数值升序
+  const xName=isBal?"积分余额":"窗口内消耗积分";
+  const desc=box.querySelector("#insBalanceDesc");
+  if(desc) desc.textContent=isBal
+    ? "各账号当前可用积分余额（读数来自平台账单；读不到的账号不显示）。"
+    : "本时间窗口（"+d.days+" 天）内各账号消耗积分；无真实扣费记 0。";
+  const legend=isBal
+    ? insLegend([{c:"#BA7517",t:"余额 <900 积分（偏低）"},{c:"#1D9E75",t:"余额 ≥900 积分（充足）"}])
+    : insLegend([{c:"#A32D2D",t:"有消耗（>0 积分）"},{c:"#B4B2A9",t:"无消耗（=0）"}]);
+  const lg=box.querySelector("#insBalanceLegend"); if(lg) lg.innerHTML=legend;
+  // 按钮态
+  box.querySelectorAll("[data-bal]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.bal===mode)));
+  const chartBox=box.querySelector("#insBalanceChart");
+  if(!rows.length){ insClear("accounts","balance",chartBox); return; }
+  const c=insChart("accounts","balance",chartBox,th);
+  c.setOption({
+    backgroundColor:"transparent",
+    grid:{left:8,right:40,top:12,bottom:28,containLabel:true},
+    tooltip:{trigger:"axis",axisPointer:{type:"shadow"},
+      formatter:p=>{const r=rows[p[0].dataIndex];return esc(r.name)+"<br>"+xName+" "+creditText(r.v);}},
+    legend:{show:false},
+    xAxis:{type:"value",name:xName,nameTextStyle:{color:th.sub,fontSize:11},
+      axisLine:{lineStyle:{color:th.grid}},splitLine:{lineStyle:{color:th.grid}},
+      axisLabel:{color:th.sub,fontSize:10},
+      axisLabel:{color:th.sub,fontSize:10,formatter:v=>creditText(v)}},
+    yAxis:{type:"category",data:rows.map(r=>r.name),
+      axisLine:{lineStyle:{color:th.grid}},
+      axisLabel:{color:th.sub,fontSize:10,width:96,overflow:"truncate"}},
+    series:[{type:"bar",data:rows.map(r=>{
+      const color=isBal?(r.v<900?"#BA7517":"#1D9E75"):(r.v>0?"#A32D2D":"#B4B2A9");
+      return {value:r.v,itemStyle:{color}};
+    }),barMaxWidth:20}],
+  },true);
+}
+
+/* ---------- ④ 累计消耗堆积面积图（按账号） ---------- */
+function insCumulative(){
+  const box=document.getElementById("insCumulative"); if(!box||!INS.data) return;
+  const d=INS.data, th=swTheme();
+  const met=INS_CUM_METRICS.find(x=>x.k===INS.ui.cumMetric)||INS_CUM_METRICS[2];
+  const accs=d.accounts||[];
+  const desc=box.querySelector("#insCumulativeDesc");
+  if(desc) desc.textContent="按账号累积的"+met.n+"（"+d.days+" 天）；曲线变平＝该账号退出轮转。堆积高度＝全部账号合计。";
+  const legend=insLegend(accs.slice(0,6).map((a,i)=>({c:INS_CUM_COLORS[i%6],t:a.display})));
+  const lg=box.querySelector("#insCumulativeLegend"); if(lg) lg.innerHTML=legend;
+  box.querySelectorAll("[data-cum]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.cum===met.k)));
+  const chartBox=box.querySelector("#insCumulativeChart");
+  if(!(d.hours||[]).length||!accs.length){ insClear("accounts","cumulative",chartBox); return; }
+  const c=insChart("accounts","cumulative",chartBox,th);
+  c.setOption({
+    backgroundColor:"transparent",
+    grid:{left:8,right:16,top:16,bottom:52,containLabel:true},
+    tooltip:{trigger:"axis",axisPointer:{type:"line"},
+      formatter:p=>{let s=p[0].axisValue+"<br>";
+        for(const x of p){ s+=x.marker+esc(x.seriesName)+" "+met.fmt(x.value)+"<br>"; } return s;}},
+    legend:{show:false},
+    xAxis:{type:"category",data:d.hours,boundaryGap:false,
+      axisLine:{lineStyle:{color:th.grid}},
+      axisLabel:{color:th.sub,fontSize:10,rotate:(d.hours.length>12?40:0),hideOverlap:true}},
+    yAxis:{type:"value",name:"累计（"+met.unit+"）",nameTextStyle:{color:th.sub,fontSize:11},
+      axisLine:{lineStyle:{color:th.grid}},splitLine:{lineStyle:{color:th.grid}},
+      axisLabel:{color:th.sub,fontSize:10,formatter:v=>met.fmt(v)}},
+    series:accs.slice(0,6).map((a,i)=>({
+      name:a.display,type:"line",stack:"total",smooth:true,symbol:"none",
+      lineStyle:{color:INS_CUM_COLORS[i%6],width:1.5},
+      areaStyle:{color:INS_CUM_COLORS[i%6],opacity:0.35},
+      data:(a[met.k]||[]),
+    })),
+  },true);
+}
+
+/* ---------- ⑥ 账号负载帕累托图 ---------- */
+function insPareto(){
+  const box=document.getElementById("insPareto"); if(!box||!INS.data) return;
+  const d=INS.data, th=swTheme();
+  const p=d.pareto||{};
+  const desc=box.querySelector("#insParetoDesc");
+  if(desc) desc.textContent="怎么读：蓝柱＝各账号请求数（左轴，从高到低）；橙线＝排到该账号为止的累计占比（右轴）；虚线＝80% 参考线，折线越过虚线说明前面几个账号已扛 80% 流量。";
+  const legend=insLegend([
+    {c:"#378ADD",t:"各账号请求数（左轴）"},
+    {c:"#BA7517",line:1,t:"累计占比（右轴，0–100%）"},
+    {c:"#A32D2D",line:1,t:"80% 参考线"},
+  ]);
+  const lg=box.querySelector("#insParetoLegend"); if(lg) lg.innerHTML=legend;
+  const chartBox=box.querySelector("#insParetoChart");
+  if(!(p.accounts||[]).length){ insClear("routes","pareto",chartBox); return; }
+  const c=insChart("routes","pareto",chartBox,th);
+  c.setOption({
+    backgroundColor:"transparent",
+    grid:{left:8,right:44,top:16,bottom:48,containLabel:true},
+    tooltip:{trigger:"axis",axisPointer:{type:"shadow"},
+      formatter:p=>{const arr=Array.isArray(p)?p:[p];
+        const name=arr[0].axisValue;
+        const bar=arr.find(x=>x.seriesType==="bar");
+        const line=arr.find(x=>x.seriesName==="累计占比");
+        return esc(name)+"<br>"+(bar?("请求数 "+bar.value+" 次"):"")+
+          (line?("<br>累计占比 "+line.value+"%"):"");}},
+    legend:{show:false},
+    xAxis:{type:"category",data:p.accounts,axisLine:{lineStyle:{color:th.grid}},
+      axisLabel:{color:th.sub,fontSize:10,rotate:(p.accounts.length>6?30:0),hideOverlap:true}},
+    yAxis:[
+      {type:"value",name:"请求数（次）",nameTextStyle:{color:th.sub,fontSize:11},
+        axisLine:{lineStyle:{color:th.grid}},splitLine:{lineStyle:{color:th.grid}},
+        axisLabel:{color:th.sub,fontSize:10}},
+      {type:"value",name:"累计占比（%）",min:0,max:100,nameTextStyle:{color:th.sub,fontSize:11},
+        axisLine:{lineStyle:{color:th.grid}},splitLine:{show:false},
+        axisLabel:{color:th.sub,fontSize:10,formatter:"{value}%"}},
+    ],
+    series:[
+      {name:"请求数",type:"bar",data:p.n,barMaxWidth:34,itemStyle:{color:"#378ADD"}},
+      {name:"累计占比",type:"line",yAxisIndex:1,data:p.cum_pct,smooth:false,
+        symbol:"circle",symbolSize:6,lineStyle:{color:"#BA7517",width:2},
+        itemStyle:{color:"#BA7517"},
+        markLine:{silent:true,symbol:"none",label:{formatter:"80%",color:"#A32D2D",fontSize:11},
+          lineStyle:{color:"#A32D2D",type:"dashed",width:1.5},
+          data:[{yAxis:80}]}},
+    ],
+  },true);
+}
+
+/* ---------- 容器 HTML 片段（由各 renderXxx 插入） ---------- */
+function insRequestsHTML(){
+  return '<div class="group"><div class="ghead">网关执行分析 · 请求</div><div class="insight-grid">'
+    +'<div class="insight-card full" id="insHourly">'
+      +'<div class="insight-title">请求数·亲和命中·缓存命中（按小时）</div>'
+      +'<div class="insight-desc" id="insHourlyDesc"></div>'
+      +'<div class="insight-ctrl"><label style="font-size:12px;color:var(--label-2)">账号</label>'
+      +'<select id="insHourlySel" aria-label="选择账号"></select></div>'
+      +'<div id="insHourlyLegend"></div>'
+      +'<div class="insight-chart tall" id="insHourlyChart"></div></div>'
+    +'<div class="insight-card" id="insLatency">'
+      +'<div class="insight-title">请求耗时分布</div>'
+      +'<div class="insight-desc" id="insLatencyDesc"></div>'
+      +'<div id="insLatencyLegend"></div>'
+      +'<div class="insight-chart" id="insLatencyChart"></div></div>'
+    +'<div class="insight-card" id="insToken">'
+      +'<div class="insight-title">每次请求的 prompt token 分布</div>'
+      +'<div class="insight-desc" id="insTokenDesc"></div>'
+      +'<div class="insight-ctrl"><label style="font-size:12px;color:var(--label-2)">模型</label>'
+      +'<select id="insTokenSel" aria-label="选择模型"></select></div>'
+      +'<div id="insTokenLegend"></div>'
+      +'<div class="insight-chart" id="insTokenChart"></div></div>'
+    +'</div></div>';
+}
+function insAccountsHTML(){
+  return '<div class="insight-grid" style="margin-top:12px">'
+    +'<div class="insight-card" id="insBalance">'
+      +'<div class="insight-title">账号余额/消耗</div>'
+      +'<div class="insight-desc" id="insBalanceDesc"></div>'
+      +'<div class="insight-ctrl"><div class="hseg">'
+        +'<button type="button" data-bal="balance" aria-pressed="true">余额</button>'
+        +'<button type="button" data-bal="credit" aria-pressed="false">消耗</button>'
+      +'</div></div><div id="insBalanceLegend"></div>'
+      +'<div class="insight-chart" id="insBalanceChart"></div></div>'
+    +'<div class="insight-card" id="insCumulative">'
+      +'<div class="insight-title">累计消耗（按账号）</div>'
+      +'<div class="insight-desc" id="insCumulativeDesc"></div>'
+      +'<div class="insight-ctrl"><div class="hseg">'
+        +'<button type="button" data-cum="cum_req" aria-pressed="false">请求数</button>'
+        +'<button type="button" data-cum="cum_credit" aria-pressed="false">积分</button>'
+        +'<button type="button" data-cum="cum_token_k" aria-pressed="true">token</button>'
+      +'</div></div><div id="insCumulativeLegend"></div>'
+      +'<div class="insight-chart" id="insCumulativeChart"></div></div>'
+    +'</div>';
+}
+function insRoutesHTML(){
+  return '<div class="group"><div class="ghead">网关执行分析 · 负载</div>'
+    +'<div class="insight-card full" id="insPareto">'
+      +'<div class="insight-title">账号负载帕累托图</div>'
+      +'<div class="insight-desc" id="insParetoDesc"></div>'
+      +'<div id="insParetoLegend"></div>'
+      +'<div class="insight-chart tall" id="insParetoChart"></div>'
+    +'</div></div>';
+}
+/* 交互绑定：一次绑定，切 tab 重绘 DOM 后重新查询绑定（每次 renderXxx 调一次）。 */
+function bindInsights(scope){
+  if(scope==="requests"){
+    const hs=document.getElementById("insHourlySel");
+    if(hs) hs.onchange=e=>{ INS.ui.hourLabel=e.target.value; loadInsights("requests"); };
+    const ts=document.getElementById("insTokenSel");
+    if(ts) ts.onchange=e=>{ INS.ui.tokenModel=e.target.value; insToken(); };
+  }else if(scope==="accounts"){
+    document.querySelectorAll("[data-bal]").forEach(b=>b.onclick=e=>{
+      INS.ui.balMode=e.target.dataset.bal; insBalance(); });
+    document.querySelectorAll("[data-cum]").forEach(b=>b.onclick=e=>{
+      INS.ui.cumMetric=e.target.dataset.cum; insCumulative(); });
+  }
+}
+
 /* ==================== 实时刷新（R2.7） ====================
    用户诉求：用量汇总的请求次数/请求明细、以及各 tab 的视图数据要自动刷新，
    方便在页面上实时监控、排查问题。
@@ -6577,6 +6997,7 @@ async function liveRefresh(){
       await Promise.all(labels.map(lb=>refreshAccountData(lb)));
       labels.forEach(repaintHours);
       try{ await loadForecast(true); paintFreeBar(); paintFreeBadges(); }catch{}  // 健康度 + FREE 角标（强制拉新）
+      try{ await refreshInsights("accounts"); }catch{}   // R2.87：③⑤ 图表数据同步刷新
     }else if(p==="requests"){
       // 数据级刷新：重拉列表与切换历史，保留 SW 交互态，只重绘不 bind 重复事件。
       let d=null,sw=null;
@@ -6597,6 +7018,7 @@ async function liveRefresh(){
         if(dl){ const top=dl.scrollTop; dl.innerHTML=swDetailRowsHTML(sw); dl.scrollTop=top; }
         swDraw();
       }
+      try{ await refreshInsights("requests"); }catch{}   // R2.87：①②⑤ 图表数据同步刷新
     }else if(p==="models"){
       let d;
       // R2.54：必须带当前档位——否则 5 秒刷新走后端默认 low，把 high 的

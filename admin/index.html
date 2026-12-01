@@ -721,11 +721,12 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
   /* R2.67：积分/token 标签较宽（如 277.17），相邻高柱会糊成一团——加不透明
      背景让后来者盖住前者，且给圆角内边距与折线标签 .hlinepk 同款。 */
   background:var(--surface);padding:0 3px;border-radius:3px}
-/* R2.83：三档循环分层 —— 两档不够：隔一根的同档标签水平距离约 30px < 标签宽
-   40px 仍会重叠（手机 390px、24 根柱实测 8/10 点标签糊在一起）。三档保证
-   相邻及隔一根的标签都不在同一档；行高 14px，档距 16px/32px。 */
-.hbarpk.stagger{transform:translateX(-50%) translateY(-16px)}
-.hbarpk.stagger2{transform:translateX(-50%) translateY(-32px)}
+/* R2.84：两档分层（峰值标签只有 top3，连续块最长 3 根；第1/3根 x 差约 27px
+   > 瘦身后标签宽 24px，可同层，只需错开中间那根）。最高柱 tier0 贴顶不抬，
+   其余 tier1 上抬 18px（> 行高 14px，保证不重叠）。
+   旧三档(16/32px)会把最矮柱抬到最高、最高柱又叠柱高飘顶，用户反映「顶太高」。 */
+.hbarpk.stagger{transform:translateX(-50%) translateY(-34px)}
+.hbarpk.stagger2{transform:translateX(-50%) translateY(-34px)}
 .hlinepk{position:absolute;transform:translate(-50%,-125%);white-space:nowrap;pointer-events:none;
   font-size:11px;line-height:14px;font-weight:700;color:var(--accent);
   padding:0 3px;border-radius:3px;background:var(--surface)}
@@ -744,7 +745,7 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
 .hlinehit button:hover{background:color-mix(in srgb,var(--accent) 12%,transparent)}
 /* R2.23：折线选中态只保留淡底高亮；竖线已去掉（用户反馈中间那条竖线多余）。 */
 .hlinehit button[aria-pressed="true"]{background:color-mix(in srgb,var(--accent) 10%,transparent)}
-/* R2.83：顶部留白 36→52px，容纳三档分层最高档（上移 32px + 行高 14px + 间隙）。 */
+/* R2.84：顶部留白 36→52px，容纳上抬档（上移 34px + 行高 14px + 间隙）。 */
 .hbars{display:flex;align-items:flex-end;gap:2px;height:54px;margin-top:52px}
 .hbars button{flex:1 1 0;min-width:0;height:100%;padding:0;border:0;background:none;cursor:pointer;
   display:flex;align-items:flex-end}
@@ -2764,6 +2765,24 @@ function hoursHTML(label,d){
      两根标注柱一高一低，水平方向即使贴着也不重叠。 */
   const shownHourList=shownHrs.map(h=>h.hour);  // hour 是零填充字符串（"09"）
   const peakOf=hr=>topHours.has(String(hr).padStart(2,"0"));
+  /* R2.84：连续标注块内按柱高降序分配 tier(0/1)。最高柱→tier0 贴顶不抬，
+     其余→tier1（上抬 18px）。峰值标签只有 top3，连续块最长 3 根，第 1/3 根
+     x 相差约 27px > 标签宽 24px 可同层，只需错开中间那根——故两档足够，
+     无需旧的三档（tier2 会把最矮柱抬到最高，反而「顶得太高」）。 */
+  const tierByHour=new Map();
+  {
+    let start=-1;
+    const flush=(a,b)=>{
+      const block=shownHrs.slice(a,b+1).filter(h=>topHours.has(h.hour))
+        .sort((x,y)=>val(y)-val(x));
+      block.forEach((h,k)=>tierByHour.set(h.hour, k===0?0:1));
+    };
+    for(let k=0;k<shownHourList.length;k++){
+      if(peakOf(shownHourList[k])){ if(start<0) start=k; }
+      else if(start>=0){ flush(start,k-1); start=-1; }
+    }
+    if(start>=0) flush(start,shownHourList.length-1);
+  }
   const total=mode==="all"?(d.requests||0):hrs.reduce((a,h)=>a+val(h),0);
   const met=METRICS.find(m=>m.k===metric)||METRICS[0];
   /* R2.2：顶部读数行是「当前读数」，不是固定峰值——
@@ -2860,18 +2879,20 @@ function hoursHTML(label,d){
         inner=`<i style="height:${hgt}px"></i>`;
       }
       const tip=showBoth?`${h.hour}:00 · low ${met.fmt(mval(h,"low"))} / high ${met.fmt(mval(h,"high"))}`:`${h.hour}:00 · ${met.fmt(v)}`;
-      /* R2.83：手机端峰值标签彻底防重叠（用户复现：390px、24 根柱全有数据、
-         前三高相邻时 8/10 点标签 x 差 30px 但宽 40px → 糊在一起）。
-         两处修正：
-         ① 标签瘦身——窄屏积分取整（277.17→277，宽 40px→约 20px），token/请求数
-            本来就短；tooltip 与 aria-label 仍给完整精度，不丢信息。
-         ② 三档循环分层——按「连续标注块内序号」mod 3 分 0/16/32px 三档，
-            相邻（差1）与隔一根（差2）的标签必不同档；同档（差3）水平约 45px
-            > 瘦身后 20px，也不重叠。孤立标注柱 run=0 贴顶。 */
-      const i=shownHourList.indexOf(h.hour);
-      let run=0;
-      for(let j=i; j>=0 && peakOf(shownHourList[j]); j--) run++;
-      const tier=run%3;
+      /* R2.84：手机端峰值标签防重叠 + 最高柱贴顶（用户复测反馈 R2.83 三档
+         「顶得太高」——最高的柱被 run%3 分到 tier2 再叠柱高，孤零零飘顶端）。
+         ① 标签瘦身——窄屏积分取整（277.17→277，宽 40px→约 20px），
+            tooltip/aria-label 仍给完整精度，不丢信息。
+         ② 连续块内按柱高降序分两档：最高柱 tier0 贴顶不抬，其余 tier1 上抬
+            34px（> 最大柱高差 + 行高，保证不与最高柱标签重叠）。峰值只有
+            top3、连续块最长 3 根，第 1/3 根 x 差约 27px > 标签宽 24px 可同层，
+            只需错开中间那根，故两档足够，无需旧三档（会把最矮柱抬到最高）。 */
+      /* R2.84：tier 档位在「连续标注块」内按柱高降序分配——最高的柱拿 tier0
+         （不额外上抬，紧贴自己柱顶），次高 tier1、最矮 tier2。旧逻辑按出现顺序
+         run%3，会把最高的柱（如 301）分到 tier2 再上抬 32px，导致它孤零零飘在
+         最高处、与下面两根层次太散（用户反馈「顶得太高」）。孤立标注柱仍 tier0。
+         档位差仍保证相邻峰柱上下错开、不重叠。 */
+      const tier=isPeak?(tierByHour.get(h.hour)||0):0;
       const staggerCls=(isPeak && tier===1)?" stagger":(isPeak && tier===2)?" stagger2":"";
       const narrow=window.innerWidth<640;
       const peakFmt=(narrow && metric==="credit")

@@ -722,10 +722,14 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
      背景让后来者盖住前者，且给圆角内边距与折线标签 .hlinepk 同款。 */
   background:var(--surface);padding:0 3px;border-radius:3px}
 /* R2.85：水平错位代替上抬——所有峰值标签紧贴各自柱顶(bottom=柱高)，靠
-   --dx 左右错开避免相邻重叠（3 根：两端各外移 12px、中间不动；2 根：各外移）。
-   旧版向上抬(16/34px)会让数字悬空飘顶，用户反复反馈「顶太高」。 */
+   --dx 左右错开避免相邻重叠（3 根：两端外移、中间不动；2 根：各外移）。
+   旧版向上抬(16/34px)会让数字悬空飘顶，用户反复反馈「顶太高」。
+   R2.86：窄屏偏移 12→8px、标签缩小（见下），解决「左右偏太开」。 */
 .hbarpk.stagger{transform:translateX(calc(-50% + var(--dx,0px)))}
 .hbarpk.stagger2{transform:translateX(calc(-50% + var(--dx,0px)))}
+/* R2.86：窄屏峰值标签缩小(font 11→10/padding 3→2，宽 24→21px)，让水平错位
+   只需 8px（旧 12px 被用户反馈「左右偏太开」）。桌面标签不变。 */
+@media(max-width:639px){.hbarpk{font-size:10px;padding:0 2px}}
 .hlinepk{position:absolute;transform:translate(-50%,-125%);white-space:nowrap;pointer-events:none;
   font-size:11px;line-height:14px;font-weight:700;color:var(--accent);
   padding:0 3px;border-radius:3px;background:var(--surface)}
@@ -2766,9 +2770,11 @@ function hoursHTML(label,d){
   const peakOf=hr=>topHours.has(String(hr).padStart(2,"0"));
   /* R2.85：连续标注块内「水平错位」代替向上抬——用户反复反馈数字「顶太高」，
      根因是相邻峰柱 x 间距仅约 13px、标签宽 24px，同高必重叠，旧版靠上抬错开
-     导致悬空。改为全部贴各自柱顶(零上抬)，按块内位置左右错开：3 根时
-     第1根左移12px/中间不动/第3根右移12px；2 根时第1根左移/第2根右移。
-     实测三标签 above 全=14px(贴顶)、零重叠、整体高度差 11px 自然阶梯。 */
+     导致悬空。改为全部贴各自柱顶(零上抬)，按块内位置左右错开。
+     R2.86：偏移只在窄屏(<640px)生效——桌面柱间距大、不偏移也不重叠；窄屏
+     标签同步缩小(font 11→10/padding 3→2，宽 24→21px)，偏移从 12→8px，
+     解决用户反馈的「左右偏太开」。实测 8px + 21px 宽零重叠。 */
+  const dxNarrow=window.innerWidth<640;
   const dxByHour=new Map();
   {
     let start=-1;
@@ -2776,11 +2782,11 @@ function hoursHTML(label,d){
       const block=shownHrs.slice(a,b+1).filter(h=>topHours.has(h.hour));
       if(!block.length) return;
       // 块内按渲染顺序（小时升序）分配水平错位：两端外移、中间不动
-      const n=block.length;
+      const n=block.length, d=dxNarrow?8:0;
       block.forEach((h,k)=>{
         let dx=0;
-        if(n===2) dx=k===0?-12:12;
-        else if(n>=3) dx=k===0?-12:(k===n-1?12:0);
+        if(n===2) dx=k===0?-d:d;
+        else if(n>=3) dx=k===0?-d:(k===n-1?d:0);
         dxByHour.set(h.hour, dx);
       });
     };

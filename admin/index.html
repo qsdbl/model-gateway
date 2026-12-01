@@ -1138,6 +1138,8 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
 .insight-ctrl select{font:inherit;font-size:12px;color:var(--label);background:var(--surface-2);
   border:1px solid var(--separator);border-radius:7px;padding:4px 8px;max-width:100%}
 .insight-legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:8px}
+.insight-legend.compact{gap:4px 10px}
+.insight-legend.compact .lg{font-size:10px;line-height:15px;gap:4px}
 .insight-legend .lg{display:inline-flex;align-items:center;gap:6px;font-size:11px;line-height:16px;color:var(--label-2)}
 .insight-legend .sw{width:10px;height:10px;border-radius:3px;flex:0 0 auto}
 .insight-legend .sw.line{height:3px;width:14px;border-radius:2px}
@@ -6568,7 +6570,6 @@ async function refreshChip(){
    进入对应 tab 才请求（renderXxx 末尾调 loadInsights），实时刷新只更新数据不重建实例。 */
 const INS={
   data:null,                 // /insights 原始返回
-  loading:false,
   charts:{},                 // scope.key -> echarts 实例，重绘前统一 dispose
   // 交互态：账号下拉（①）、余额/消耗（③）、累计指标（④）、模型下拉（⑤）
   ui:{hourLabel:"__all__", balMode:"balance", cumMetric:"token_k", tokenModel:null},
@@ -6576,7 +6577,9 @@ const INS={
 const INS_TOKEN_BUCKETS=["<100","100-200","200-500","500-1K","1K-2K",">2K"];
 const INS_LAT_BUCKETS=["<1s","1-2s","2-5s","5-10s","10-30s",">30s"];
 const INS_LAT_COLORS=["#185FA5","#378ADD","#7F77DD","#BA7517","#D85A30","#A32D2D"];
-const INS_CUM_COLORS=["#534AB7","#378ADD","#1D9E75","#D85A30","#BA7517","#7F77DD"];
+/* 前 6 色为规格固定色；后 6 色为账号超过 6 个时的扩展色，保证全部账号都能画出且不撞色。 */
+const INS_CUM_COLORS=["#534AB7","#378ADD","#1D9E75","#D85A30","#BA7517","#7F77DD",
+                      "#0F6E56","#A32D2D","#185FA5","#854F0B","#993556","#5F7A8A"];
 const INS_CUM_METRICS=[
   {k:"cum_req",n:"请求数",unit:"次数",fmt:v=>String(Math.round(v))},
   {k:"cum_credit",n:"积分",unit:"积分",fmt:v=>creditText(v)},
@@ -6599,8 +6602,8 @@ function insChart(scope,key,el,th){
   INS.charts[k]=echarts.init(el,th.dark?"dark":null);
   return INS.charts[k];
 }
-function insLegend(items){
-  return '<div class="insight-legend">'+items.map(x=>
+function insLegend(items,compact){
+  return '<div class="insight-legend'+(compact?" compact":"")+'">'+items.map(x=>
     '<span class="lg"><i class="sw '+(x.line?"line":"")+'" style="background:'+x.c+'"></i>'+x.t+'</span>'
   ).join("")+'</div>';
 }
@@ -6794,7 +6797,6 @@ function insBalance(){
     legend:{show:false},
     xAxis:{type:"value",name:xName,nameTextStyle:{color:th.sub,fontSize:11},
       axisLine:{lineStyle:{color:th.grid}},splitLine:{lineStyle:{color:th.grid}},
-      axisLabel:{color:th.sub,fontSize:10},
       axisLabel:{color:th.sub,fontSize:10,formatter:v=>creditText(v)}},
     yAxis:{type:"category",data:rows.map(r=>r.name),
       axisLine:{lineStyle:{color:th.grid}},
@@ -6813,8 +6815,9 @@ function insCumulative(){
   const met=INS_CUM_METRICS.find(x=>x.k===INS.ui.cumMetric)||INS_CUM_METRICS[2];
   const accs=d.accounts||[];
   const desc=box.querySelector("#insCumulativeDesc");
-  if(desc) desc.textContent="按账号累积的"+met.n+"（"+d.days+" 天）；曲线变平＝该账号退出轮转。堆积高度＝全部账号合计。";
-  const legend=insLegend(accs.slice(0,6).map((a,i)=>({c:INS_CUM_COLORS[i%6],t:a.display})));
+  if(desc) desc.textContent="按账号累积的"+met.n+"（"+d.days+" 天，共 "+accs.length+" 个账号）；曲线变平＝该账号退出轮转。堆积高度＝全部账号合计。";
+  // 全部账号都画：前 6 个用规格固定色，其余用扩展色循环；图例用紧凑排版避免多账号挤成乱行。
+  const legend=insLegend(accs.map((a,i)=>({c:INS_CUM_COLORS[i%INS_CUM_COLORS.length],t:a.display})),true);
   const lg=box.querySelector("#insCumulativeLegend"); if(lg) lg.innerHTML=legend;
   box.querySelectorAll("[data-cum]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.cum===met.k)));
   const chartBox=box.querySelector("#insCumulativeChart");
@@ -6833,10 +6836,10 @@ function insCumulative(){
     yAxis:{type:"value",name:"累计（"+met.unit+"）",nameTextStyle:{color:th.sub,fontSize:11},
       axisLine:{lineStyle:{color:th.grid}},splitLine:{lineStyle:{color:th.grid}},
       axisLabel:{color:th.sub,fontSize:10,formatter:v=>met.fmt(v)}},
-    series:accs.slice(0,6).map((a,i)=>({
+    series:accs.map((a,i)=>({
       name:a.display,type:"line",stack:"total",smooth:true,symbol:"none",
-      lineStyle:{color:INS_CUM_COLORS[i%6],width:1.5},
-      areaStyle:{color:INS_CUM_COLORS[i%6],opacity:0.35},
+      lineStyle:{color:INS_CUM_COLORS[i%INS_CUM_COLORS.length],width:1.5},
+      areaStyle:{color:INS_CUM_COLORS[i%INS_CUM_COLORS.length],opacity:0.35},
       data:(a[met.k]||[]),
     })),
   },true);

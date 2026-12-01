@@ -3611,7 +3611,7 @@ function renderAccounts(d){
   // R1.6：汇总卡片内部加 padding——之前内容（日期/维度按钮、图表、模型分布）
   // 紧贴 card 圆角边框，手机上像贴屏幕。单账号展开区有自己的 padding，不受影响。
   // R2.87：网关执行分析 ③余额/消耗 + ④累计堆积，嵌入「用量汇总」group 顶部。
-  insDispose("accounts");
+  insDispose();
   h+='<div class="group"><div class="ghead">用量汇总</div>'
     + insAccountsHTML()
     +`<div class="card uh-summary-card" style="margin-top:12px"><div id="uh-${sid("__all__")}"><div class="uload">加载中…</div></div></div></div>`;
@@ -5468,7 +5468,7 @@ function renderRequests(items,sw){
   const body=document.getElementById("body");
   const hist=switchHistoryHTML(sw);
   // R2.87：重绘会重建 DOM → 先释放本 tab 的图表实例，避免 canvas 冲突/泄漏
-  insDispose("requests");
+  insDispose();
   if(!items||!items.length){
     body.innerHTML=hist+insRequestsHTML()+'<div class="empty">还没有请求</div>';
     swInitChart(); bindInsights("requests"); loadInsights("requests"); return;
@@ -5988,7 +5988,7 @@ function renderSchedule(d){
   h+=`</div></div>`;
 
   // R2.87：网关执行分析 ⑥ 账号负载帕累托（路由 tab，调度图之后）
-  insDispose("routes");
+  insDispose();
   h+=insRoutesHTML();
   body.innerHTML=h;
   bindSchedule();
@@ -6583,8 +6583,10 @@ const INS_CUM_METRICS=[
   {k:"cum_token_k",n:"token",unit:"千 token",fmt:v=>tokText(v*1000)},
 ];
 function insDispose(scope){
+  // 不传 scope = 释放全部。三个 renderXxx 都是整页 body.innerHTML 重建，
+  // 旧 scope 的实例 DOM 也会被移除，必须一并 dispose，否则留游离实例。
   for(const k of Object.keys(INS.charts)){
-    if(!k.startsWith(scope+":")) continue;
+    if(scope && !k.startsWith(scope+":")) continue;
     try{ INS.charts[k].dispose(); }catch(e){}
     delete INS.charts[k];
   }
@@ -6592,7 +6594,7 @@ function insDispose(scope){
 function insChart(scope,key,el,th){
   const k=scope+":"+key;
   // 复用实例：实时刷新只 setOption 更新数据，不 dispose 重建（避免闪烁/泄漏）。
-  // DOM 被 renderXxx 重建时由 insDispose(scope) 统一清理旧引用。
+  // DOM 被 renderXxx 重建时由 insDispose() 统一清理旧引用。
   if(INS.charts[k]) return INS.charts[k];
   INS.charts[k]=echarts.init(el,th.dark?"dark":null);
   return INS.charts[k];
@@ -6610,14 +6612,14 @@ function insClear(scope,key,chartBox){
   chartBox.innerHTML=insEmpty();
 }
 
-/* 拉数据：只在进入对应 tab 调用；scope 决定拉完渲染哪些图。失败保留旧数据。 */
+/* 拉数据：只在进入对应 tab 调用；scope 决定拉完渲染哪些图。失败保留旧数据。
+   快速连切 tab 时不丢请求：每次调用都发请求，用序号保证只有最后一次的 scope 渲染
+   （旧请求返回时容器已被重建/或已切走，渲染它反而会在错误 tab 里 init 实例）。 */
 async function loadInsights(scope){
-  if(INS.loading) return;
-  INS.loading=true;
+  const seq=(INS.seq=(INS.seq||0)+1);
   let d=null;
-  try{ d=await getJSON("insights?days=1"); }catch(e){ INS.loading=false; return; }
-  INS.loading=false;
-  if(!d||!d.ok) return;
+  try{ d=await getJSON("insights?days=1"); }catch(e){ return; }
+  if(!d||!d.ok || seq!==INS.seq) return;   // 被更新的切 tab 请求取代
   INS.data=d;
   // 模型下拉默认 = 请求数最多的模型（token_buckets.by_model 已按 n 降序）
   const models=Object.keys(d.token_buckets?.by_model||{});
@@ -6630,12 +6632,14 @@ function renderInsightScope(scope){
   else if(scope==="accounts"){ insBalance(); insCumulative(); }
   else if(scope==="routes"){ insPareto(); }
 }
-/* 实时刷新用：只重拉数据 + 局部重绘，不重建容器（容器由 renderXxx 建）。 */
+/* 实时刷新用：只重拉数据 + 局部重绘，不重建容器（容器由 renderXxx 建）。
+   同样用序号保护：若期间切了 tab（有更新的 loadInsights），本次结果作废。 */
 async function refreshInsights(scope){
   if(!INS.data) return;
+  const seq=(INS.seq=(INS.seq||0)+1);
   let d=null;
   try{ d=await getJSON("insights?days=1"); }catch(e){ return; }
-  if(!d||!d.ok) return;
+  if(!d||!d.ok || seq!==INS.seq) return;
   INS.data=d;
   renderInsightScope(scope);
 }

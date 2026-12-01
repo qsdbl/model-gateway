@@ -6573,8 +6573,39 @@ const INS={
   allAccounts:[],            // 全量账号 display（label=__all__ 时更新）；①下拉选项用，避免筛选后选项塌缩
   charts:{},                 // scope.key -> echarts 实例，重绘前统一 dispose
   // 交互态：账号下拉（①）、余额/消耗（③）、累计指标（④）、模型下拉（⑤）
-  ui:{hourLabel:"__all__", balMode:"balance", cumMetric:"token_k", tokenModel:null},
+  //         跨度（①：1/7/30 天）、下钻（①：某天 YYYY-MM-DD，null=多天视图）
+  ui:{hourLabel:"__all__", balMode:"balance", cumMetric:"token_k", tokenModel:null,
+      span:1, drillDay:null},
 };
+const INS_SPANS=[{d:1,n:"近1天"},{d:7,n:"近7天"},{d:30,n:"近30天"}];
+/* 把后端的小时序列按北京时间自然日聚合成「天」，用于多天视图（x 轴只有 N 根柱）。
+   返回 {labels, req, aff, cache}；hours 里是 "YYYY-MM-DD HH"，取前 10 位作天 key。 */
+function insGroupByDay(d){
+  const h=d.hours||[], hu=d.hourly||{};
+  const req=hu.req||[], aff=hu.aff||[], cache=hu.cache||[];
+  const idx={}, labels=[];
+  for(let i=0;i<h.length;i++){
+    const day=h[i].slice(0,10);
+    if(!(day in idx)){ idx[day]={r:0,a:0,c:0}; labels.push(day); }
+    idx[day].r+=Number(req[i])||0;
+    idx[day].a+=Number(aff[i])||0;
+    idx[day].c+=Number(cache[i])||0;
+  }
+  return {labels,
+    req:labels.map(k=>idx[k].r), aff:labels.map(k=>idx[k].a), cache:labels.map(k=>idx[k].c)};
+}
+/* 从小时序列里抽出某一天（drillDay）的 24 小时，刻度转成 "HH:00"，用于下钻视图。 */
+function insDayHours(d,day){
+  const h=d.hours||[], hu=d.hourly||{};
+  const req=hu.req||[], aff=hu.aff||[], cache=hu.cache||[];
+  const labels=[], r=[], a=[], c=[];
+  for(let i=0;i<h.length;i++){
+    if(h[i].slice(0,10)!==day) continue;
+    labels.push(h[i].slice(11)+":00");
+    r.push(Number(req[i])||0); a.push(Number(aff[i])||0); c.push(Number(cache[i])||0);
+  }
+  return {labels, req:r, aff:a, cache:c};
+}
 const INS_TOKEN_BUCKETS=["<100","100-200","200-500","500-1K","1K-2K",">2K"];
 const INS_LAT_BUCKETS=["<1s","1-2s","2-5s","5-10s","10-30s",">30s"];
 const INS_LAT_COLORS=["#185FA5","#378ADD","#7F77DD","#BA7517","#D85A30","#A32D2D"];
@@ -6631,7 +6662,9 @@ function insScopeAlive(scope){
    账号页/路由页本身按账号拆分，必须看全量（否则累计图/帕累托只剩一条线没意义）。 */
 function insightsURL(scope){
   const label=scope==="requests" && INS.ui.hourLabel!=="__all__" ? INS.ui.hourLabel : "__all__";
-  return "insights?days=1&label="+encodeURIComponent(label);
+  // 跨度只对 requests 视图生效；账号/路由页固定近1天（它们的聚合维度是账号不是时间）。
+  const days=scope==="requests"?INS.ui.span:1;
+  return "insights?days="+days+"&label="+encodeURIComponent(label);
 }
 function insRememberAccounts(d){
   // 只有全量数据才刷新账号下拉选项库，避免筛选后选项塌缩成单个账号。
@@ -6681,36 +6714,62 @@ function insHourly(){
       labels.map(l=>'<option value="'+esc(l)+'"'+(l===cur?" selected":"")+'>'+esc(l)+'</option>').join("");
     sel.value=cur;
   }
+  // 跨度切换条 + 下钻返回按钮态
+  box.querySelectorAll("[data-span]").forEach(b=>b.setAttribute("aria-pressed",
+    String(Number(b.dataset.span)===INS.ui.span)));
+  const backBtn=box.querySelector("#insHourlyBack");
+  if(backBtn) backBtn.style.display=INS.ui.drillDay?"":"none";
+  // 视图数据：下钻=某天24小时；否则多天=按天聚合，近1天=原始小时。
+  const drilling=!!INS.ui.drillDay;
+  const g=drilling?insDayHours(d,INS.ui.drillDay)
+         :INS.ui.span>1?insGroupByDay(d)
+         :{labels:d.hours||[],req:d.hourly?.req||[],aff:d.hourly?.aff||[],cache:d.hourly?.cache||[]};
+  const unit=drilling?"小时":(INS.ui.span>1?"天":"小时");
   const legend=insLegend([
-    {c:"rgba(55,138,221,0.45)",t:"请求数＝该小时发出的请求总数"},
+    {c:"rgba(55,138,221,0.45)",t:"请求数＝该"+unit+"发出的请求总数"},
     {c:"#534AB7",line:1,t:"亲和命中＝复用上次账号/模型的请求"},
     {c:"#0F6E56",line:1,t:"缓存命中＝命中 prompt 缓存的请求"},
   ]);
   const chartBox=box.querySelector("#insHourlyChart");
   const desc=box.querySelector("#insHourlyDesc");
   const scopeTxt=INS.ui.hourLabel==="__all__"?"全部账号":"账号 "+INS.ui.hourLabel;
-  if(desc) desc.textContent="横轴＝北京时间小时；纵轴＝次数。只显示有请求的小时。范围 "+d.range.from+" ～ "+d.range.to+"。当前＝"+scopeTxt+"。";
-  if(!(d.hours||[]).length){ insClear("requests","hourly",chartBox); return; }
+  const viewTxt=drilling?("下钻 "+INS.ui.drillDay+" 的小时分布"):(INS.ui.span>1?("近"+INS.ui.span+"天 · 按天聚合"):"近1天 · 按小时");
+  const hint=INS.ui.span>1&&!drilling?"；点柱子可下钻到某天 24 小时":"";
+  if(desc) desc.textContent="横轴＝北京时间"+unit+"；纵轴＝次数。范围 "+d.range.from+" ～ "+d.range.to+"。当前＝"+scopeTxt+" · "+viewTxt+hint+"。";
+  if(!g.labels.length){ insClear("requests","hourly",chartBox); return; }
+  // 刻度稀疏：按容器像素宽度决定 label 间隔（手机端自动隔更多），低于阈值只显示部分。
+  const narrow=chartBox.clientWidth<520;
+  const step=Math.max(1,Math.ceil(g.labels.length/(narrow?7:16)));
   const c=insChart("requests","hourly",chartBox,th);
   c.setOption({
     backgroundColor:"transparent",
-    grid:{left:8,right:16,top:16,bottom:52,containLabel:true},
-    tooltip:{trigger:"axis",axisPointer:{type:"shadow"}},
+    grid:{left:8,right:16,top:16,bottom:(narrow?42:52),containLabel:true},
+    tooltip:{trigger:"axis",axisPointer:{type:"shadow"},
+      formatter:p=>{const i=p[0].dataIndex;
+        return esc(g.labels[i])+"<br>"+p.map(x=>x.marker+x.seriesName+" "+x.value).join("<br>")
+          +(INS.ui.span>1&&!drilling?"<br><span style='color:#9ca3af'>点柱子下钻当天24小时</span>":"");}},
     legend:{show:false},
-    xAxis:{type:"category",data:d.hours,axisLine:{lineStyle:{color:th.grid}},
-      axisLabel:{color:th.sub,fontSize:10,rotate:(d.hours.length>12?40:0),hideOverlap:true}},
+    xAxis:{type:"category",data:g.labels,axisLine:{lineStyle:{color:th.grid}},
+      axisLabel:{color:th.sub,fontSize:10,rotate:(narrow?35:(g.labels.length>12?30:0)),
+        interval:step-1,hideOverlap:true}},
     yAxis:{type:"value",name:"次数",nameTextStyle:{color:th.sub,fontSize:11},
       axisLine:{lineStyle:{color:th.grid}},splitLine:{lineStyle:{color:th.grid}},
       axisLabel:{color:th.sub,fontSize:10}},
     series:[
-      {name:"请求数",type:"bar",data:d.hourly.req,itemStyle:{color:"rgba(55,138,221,0.45)"},barMaxWidth:22},
-      {name:"亲和命中",type:"line",data:d.hourly.aff,smooth:true,symbol:"none",
+      {name:"请求数",type:"bar",data:g.req,itemStyle:{color:"rgba(55,138,221,0.45)"},barMaxWidth:22,
+       cursor:(INS.ui.span>1&&!drilling)?"pointer":"default"},
+      {name:"亲和命中",type:"line",data:g.aff,smooth:true,symbol:"none",
         lineStyle:{color:"#534AB7",width:2},itemStyle:{color:"#534AB7"}},
-      {name:"缓存命中",type:"line",data:d.hourly.cache,smooth:true,symbol:"none",
+      {name:"缓存命中",type:"line",data:g.cache,smooth:true,symbol:"none",
         lineStyle:{color:"#0F6E56",width:2},itemStyle:{color:"#0F6E56"}},
     ],
   },true);
-  // 自定义 HTML 图例挂到图例容器
+  // 多天视图点柱子下钻到某天（只在按天聚合时可点）。
+  c.off("click");
+  if(INS.ui.span>1&&!drilling){
+    c.on("click",p=>{ if(p.componentType==="series"&&p.seriesType==="bar"){
+      INS.ui.drillDay=g.labels[p.dataIndex]; insHourly(); } });
+  }
   const lg=box.querySelector("#insHourlyLegend"); if(lg) lg.innerHTML=legend;
 }
 
@@ -6763,15 +6822,16 @@ function insToken(){
   const legend=insLegend([{c:"#5B90CD",t:"每次请求的 prompt token 数；占比＝该区间次数 ÷ 该模型总次数（"+m.n+" 次）"}]);
   const lg=box.querySelector("#insTokenLegend"); if(lg) lg.innerHTML=legend;
   const c=insChart("requests","token",chartBox,th);
+  const narrowT=chartBox.clientWidth<520;
   c.setOption({
     backgroundColor:"transparent",
-    grid:{left:8,right:16,top:16,bottom:48,containLabel:true},
+    grid:{left:8,right:16,top:16,bottom:(narrowT?44:48),containLabel:true},
     tooltip:{trigger:"axis",axisPointer:{type:"shadow"},
       formatter:p=>{const i=p[0].dataIndex,k=INS_TOKEN_BUCKETS[i],v=p[0].value;
         return k+" token<br>"+v+" 次 · "+(m.n?(v/m.n*100).toFixed(1):"0.0")+"%";}},
     legend:{show:false},
     xAxis:{type:"category",data:INS_TOKEN_BUCKETS,axisLine:{lineStyle:{color:th.grid}},
-      axisLabel:{color:th.sub,fontSize:10}},
+      axisLabel:{color:th.sub,fontSize:(narrowT?9:10),rotate:(narrowT?30:0),interval:0}},
     yAxis:{type:"value",name:"次数",nameTextStyle:{color:th.sub,fontSize:11},
       axisLine:{lineStyle:{color:th.grid}},splitLine:{lineStyle:{color:th.grid}},
       axisLabel:{color:th.sub,fontSize:10}},
@@ -6843,16 +6903,18 @@ function insCumulative(){
   const chartBox=box.querySelector("#insCumulativeChart");
   if(!(d.hours||[]).length||!accs.length){ insClear("accounts","cumulative",chartBox); return; }
   const c=insChart("accounts","cumulative",chartBox,th);
+  const narrowC=chartBox.clientWidth<520;
+  const stepC=Math.max(1,Math.ceil((d.hours||[]).length/(narrowC?6:16)));
   c.setOption({
     backgroundColor:"transparent",
-    grid:{left:8,right:16,top:16,bottom:52,containLabel:true},
+    grid:{left:8,right:16,top:16,bottom:(narrowC?42:52),containLabel:true},
     tooltip:{trigger:"axis",axisPointer:{type:"line"},
       formatter:p=>{let s=p[0].axisValue+"<br>";
         for(const x of p){ s+=x.marker+esc(x.seriesName)+" "+met.fmt(x.value)+"<br>"; } return s;}},
     legend:{show:false},
     xAxis:{type:"category",data:d.hours,boundaryGap:false,
       axisLine:{lineStyle:{color:th.grid}},
-      axisLabel:{color:th.sub,fontSize:10,rotate:(d.hours.length>12?40:0),hideOverlap:true}},
+      axisLabel:{color:th.sub,fontSize:10,rotate:(narrowC?35:0),interval:stepC-1,hideOverlap:true}},
     yAxis:{type:"value",name:"累计（"+met.unit+"）",nameTextStyle:{color:th.sub,fontSize:11},
       axisLine:{lineStyle:{color:th.grid}},splitLine:{lineStyle:{color:th.grid}},
       axisLabel:{color:th.sub,fontSize:10,formatter:v=>met.fmt(v)}},
@@ -6920,6 +6982,9 @@ function insRequestsHTML(){
     +'<div class="insight-card full" id="insHourly">'
       +'<div class="insight-title">请求数·亲和命中·缓存命中（按小时）</div>'
       +'<div class="insight-desc" id="insHourlyDesc"></div>'
+      +'<div class="insight-ctrl"><div class="hseg">'
+      +INS_SPANS.map(s=>'<button type="button" data-span="'+s.d+'" aria-pressed="'+(s.d===1?"true":"false")+'">'+s.n+'</button>').join("")
+      +'</div><button type="button" id="insHourlyBack" class="mini" style="display:none">← 返回多天</button></div>'
       +'<div class="insight-ctrl"><label style="font-size:12px;color:var(--label-2)">账号</label>'
       +'<select id="insHourlySel" aria-label="选择账号"></select></div>'
       +'<div id="insHourlyLegend"></div>'
@@ -6972,9 +7037,17 @@ function insRoutesHTML(){
 function bindInsights(scope){
   if(scope==="requests"){
     const hs=document.getElementById("insHourlySel");
-    if(hs) hs.onchange=e=>{ INS.ui.hourLabel=e.target.value; loadInsights("requests"); };
+    if(hs) hs.onchange=e=>{ INS.ui.hourLabel=e.target.value; INS.ui.drillDay=null; loadInsights("requests"); };
     const ts=document.getElementById("insTokenSel");
     if(ts) ts.onchange=e=>{ INS.ui.tokenModel=e.target.value; insToken(); };
+    // 跨度切换：days 变了要重拉数据；清除下钻态（下钻只对当前跨度有效）。
+    document.querySelectorAll("[data-span]").forEach(b=>b.onclick=()=>{
+      const d=Number(b.dataset.span);
+      if(d===INS.ui.span) return;
+      INS.ui.span=d; INS.ui.drillDay=null; loadInsights("requests");
+    });
+    const back=document.getElementById("insHourlyBack");
+    if(back) back.onclick=()=>{ INS.ui.drillDay=null; insHourly(); };
   }else if(scope==="accounts"){
     document.querySelectorAll("[data-bal]").forEach(b=>b.onclick=e=>{
       INS.ui.balMode=e.target.dataset.bal; insBalance(); });

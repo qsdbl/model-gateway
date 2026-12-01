@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from .config import PROJECT_ROOT, settings
+from . import reqdiag
 
 BASE_URL = os.environ.get("GATEWAY_WB_BASE", "https://copilot.tencent.com")
 DEFAULT_MODEL = os.environ.get("GATEWAY_WB_MODEL", "hy4flash-free")
@@ -699,8 +700,13 @@ async def stream_response(payload: dict[str, Any], model: str | None = None) -> 
 
 
 def build_nonstream_response(payload: dict[str, Any], model: str | None = None) -> dict[str, Any]:
-    """UPSTREAM 契约（与 mock_upstream 同名）：实时上游强制流式→本地聚合。"""
-    return aggregate_nonstream(payload, model=model)
+    """UPSTREAM 契约（与 mock_upstream 同名）：实时上游强制流式→本地聚合。
+
+    R2.82：从 reqdiag 读观测 dict（若有）。主协程 begin() 建 dict，
+    asyncio.to_thread 复制 contextvar 时 dict 引用一并进线程——这里读到的
+    是同一个对象，note_frame 写入主协程可见。未 begin() 时为 None，零副作用。
+    """
+    return aggregate_nonstream(payload, model=model, diag=reqdiag.current())
 
 
 def credit_from_usage(usage: dict[str, Any] | None) -> float | None:
@@ -712,14 +718,25 @@ def credit_from_usage(usage: dict[str, Any] | None) -> float | None:
     return _impl(usage)
 
 
-def aggregate_nonstream(payload: dict[str, Any], model: str | None = None) -> dict[str, Any]:
-    """上游强制流式 → 本地聚合成一条非流式 OpenAI 响应（与 ChinaCPA 同做法）。"""
+def aggregate_nonstream(payload: dict[str, Any], model: str | None = None,
+                        diag: dict[str, Any] | None = None) -> dict[str, Any]:
+    """上游强制流式 → 本地聚合成一条非流式 OpenAI 响应（与 ChinaCPA 同做法）。
+
+    R2.82：diag 可选。传入时按 content/reasoning/tool_calls 判据记录首个
+    内容帧时延与相邻内容帧最大间隔（心跳/usage/finish 不算）——与流式
+    event_stream() 严格同口径，供慢请求诊断落库。
+    """
+    from .credit import chunk_has_content
     content_parts: list[str] = []
     # P11 实测：上游把 tool_call 拆成多帧（首帧 id+name，后续帧 arguments），
     # 用 index 合并同一调用，不能逐帧 append——否则 arguments 会变成无 id 的第二次调用。
     tool_calls: dict[int, dict] = {}
     usage: dict | None = None
     for frame in (iter_sse(payload, model=model) if model else iter_sse(payload)):
+        # R2.82：先按统一判据记观测（即使后面 JSON 解析失败也不影响——
+        # 能解析出内容帧的才是有效产出，chunk_has_content 内部已做解析）。
+        if diag is not None:
+            reqdiag.note_frame(diag, chunk_has_content(frame))
         if not frame.startswith("data: ") or "[DONE]" in frame:
             continue
         try:

@@ -26,7 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import __version__, mock_upstream
-from . import facts
+from . import facts, reqdiag
 from .auth import check_api_key
 from .config import settings
 from .context import ContextError, check_and_passthrough
@@ -1136,6 +1136,11 @@ async def chat_completions(request: Request) -> Any:
     last_error: str | None = None
     cands = list(plan.candidates)
     attempt = 0
+    # R2.82：非流式慢请求观测。每次候选尝试前 begin()（重置上一候选），
+    # 主协程持 diag 引用；_nonstream_upstream 的 to_thread 复制 contextvar
+    # 时把同一 dict 引用带进线程，aggregate_nonstream 写入后这里可见。
+    # 最终落库的是最后一次成功候选的观测（与流式 attempt 重置口径一致）。
+    ns_diag = None
     while attempt < len(cands):
         cand = cands[attempt]
         attempt += 1
@@ -1143,6 +1148,7 @@ async def chat_completions(request: Request) -> Any:
         if use_ctx:
             ctx = _use_account_for(cand)
         try:
+            ns_diag = reqdiag.begin()
             result = await _nonstream_upstream(payload, cand)
             last_error = None
             _note_used(cand)
@@ -1178,8 +1184,12 @@ async def chat_completions(request: Request) -> Any:
     real_cached_tokens = (
         cached_tokens_from_usage(result.get("usage")) if isinstance(result, dict) else None
     )
+    # R2.82：非流式观测落库。ns_diag 是共享 dict，线程内 note_frame 写入的值
+    # 在这里可见；未观测到内容帧时两者为 None（语义同流式：没观测≠0ms）。
     finalize("success", actual_credit=actual_credit, prompt_tokens=real_prompt_tokens,
-             cached_tokens=real_cached_tokens)
+             cached_tokens=real_cached_tokens,
+             ttfb_ms=ns_diag.get("ttfb_ms") if ns_diag else None,
+             max_gap_ms=ns_diag.get("max_gap_ms") if ns_diag else None)
     return JSONResponse(result)
 
 

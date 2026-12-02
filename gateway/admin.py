@@ -2070,31 +2070,28 @@ async def api_daily_cap_extra(request: Request) -> dict:
     return {"ok": True, "cap": _daily_cap_view()}
 
 
-@admin.post("/probe")
-async def api_run_probe(request: Request) -> dict:
-    """手动跑一轮探针（P34）：量出哪些模型真的免费。
+def _run_probe_sync(top_k: int) -> dict:
+    """同步跑一轮探针（在 to_thread 里调用，绝不占事件循环）。
 
-    探针自己也要花钱，所以受「每小时预算」限制；额度用完会直接告诉你。
+    C4-A / 判例C：`refresh_pool()` 内部 `list(iter_sse())` -> `urlopen(timeout=20)`，
+    6 个模型串行 ≈ 42s；`catalog()` 撞上 60s TTL 过期也会同步 `urlopen(20s)`。
+    这些上游 IO 必须整体挪出事件循环，否则静态页面/登录/纯 DB API 一起转圈。
     """
-    require_admin_token(request)
     from . import probe as PROBE
     from .workbuddy_upstream import catalog, known_accounts
 
-    cfg = router.load_config()
-    top_k = int(cfg.get("probe_top_k", 6))
     models = [m.get("model_name") for m in catalog()
               if (m.get("kind") or "chat") == "chat" and m.get("model_name")]
     models = models[:top_k]
     if not list(known_accounts()) or not models:
         return {"ok": False, "error": "没有账号或没有候选模型"}
     result = PROBE.refresh_pool(models)
+    # _model_view 内部调 _active_preview 会同步拉余额，必须在同一线程里算完。
     return {**result, "models": _model_view()}
 
 
-@admin.post("/probe/health")
-async def api_run_health_probe(request: Request) -> dict:
-    """R2.36：手动用官方免费模型做一次链路健康探测（不花积分）。"""
-    require_admin_token(request)
+def _run_health_probe_sync() -> dict:
+    """同步做一次健康探测（在 to_thread 里调用，绝不占事件循环）。"""
     from . import probe as PROBE
     from .workbuddy_upstream import known_accounts
 
@@ -2106,6 +2103,29 @@ async def api_run_health_probe(request: Request) -> dict:
         return {"ok": False, "error": "没有免费模型可探"}
     result = PROBE.health_check(accounts[0], mid)
     return {**result, "account": accounts[0], "model": mid}
+
+
+@admin.post("/probe")
+async def api_run_probe(request: Request) -> dict:
+    """手动跑一轮探针（P34）：量出哪些模型真的免费。
+
+    探针自己也要花钱，所以受「每小时预算」限制；额度用完会直接告诉你。
+    同步探针整段 to_thread（C4-A 判例C），返回结构与 offload 前完全一致。
+    """
+    require_admin_token(request)
+    cfg = router.load_config()
+    top_k = int(cfg.get("probe_top_k", 6))
+    return await asyncio.to_thread(_run_probe_sync, top_k)
+
+
+@admin.post("/probe/health")
+async def api_run_health_probe(request: Request) -> dict:
+    """R2.36：手动用官方免费模型做一次链路健康探测（不花积分）。
+
+    同步健康探测 to_thread（C4-A 判例C）。
+    """
+    require_admin_token(request)
+    return await asyncio.to_thread(_run_health_probe_sync)
 
 
 @admin.get("/probe")

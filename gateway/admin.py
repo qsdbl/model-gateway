@@ -1012,7 +1012,9 @@ async def api_select_account(request: Request) -> dict:
         # 先清缓存，避免拿 60s 前的旧结论误判刚重新授权的账号。
         from .app import _wb_balance_cache
         _wb_balance_cache.pop(account, None)
-        billing, _meta = _account_snapshot(account)
+        # C4-A / 判例C：_account_snapshot 读账单是同步上游 IO（冷缓存 8.3s），
+        # 在 async 路由里直调会停摆事件循环——静态页/登录/纯 DB API 一起转圈。
+        billing, _meta = await asyncio.to_thread(_account_snapshot, account)
         if not billing:
             raise HTTPException(
                 status_code=400,
@@ -2545,7 +2547,9 @@ async def api_self_test(request: Request) -> dict:
         "temperature": 0,
     }
     try:
-        result = UPSTREAM.build_nonstream_response(payload)
+        # C4-A / 判例C：build_nonstream_response 是同步上游请求，
+        # async 路由里直调会堵死事件循环（R2.17/R2.79 同类）。挪到线程。
+        result = await asyncio.to_thread(UPSTREAM.build_nonstream_response, payload)
     except Exception as e:  # 上游错误原样回给后台，方便判断是限流还是配置错
         return {
             "ok": False,

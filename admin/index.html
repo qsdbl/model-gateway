@@ -3618,14 +3618,14 @@ function renderAccounts(d){
   // R1.1：全账号汇总图表（low/high 叠加 + 维度/图形/模式切换）
   // R1.6：汇总卡片内部加 padding——之前内容（日期/维度按钮、图表、模型分布）
   // 紧贴 card 圆角边框，手机上像贴屏幕。单账号展开区有自己的 padding，不受影响。
-  // R2.90：网关执行分析 ③余额/消耗 + ④累计堆积，移到「账号」group 内账号列表下方。
+  // R2.91：网关执行分析 ③余额/消耗 + ④累计堆积，放到「账号」group 顶部（账号列表上方），
+  // 与「用量汇总」group 顶部放图表保持一致。
   insDispose();
   h+='<div class="group"><div class="ghead">用量汇总</div>'
     +`<div class="card uh-summary-card"><div id="uh-${sid("__all__")}"><div class="uload">加载中…</div></div></div></div>`;
   h+='<div class="group"><div class="ghead">账号</div>';
-  h+='<div class="card">'+ACC.items.map(accountRow).join("")+'</div>'
-    + insAccountsHTML()
-    +'</div>';
+  h+=insAccountsHTML();
+  h+='<div class="card" style="margin-top:12px">'+ACC.items.map(accountRow).join("")+'</div></div>';
   h+=addAccountCard();
   h+='<div class="note">今日消耗含官方客户端；24 小时仅本网关；余额不跨平台相加。</div>';
   body.innerHTML=h;
@@ -7114,11 +7114,11 @@ function insRequestsHTML(){
     +'</div></div>';
 }
 function insAccountsHTML(){
-  // R2.90：移入「账号」group、账号列表卡片下方；切换条加 margin-top 与列表分隔。
-  return '<div class="insight-switch" id="insSwitch_accounts" style="margin-top:12px">'
+  // R2.91：放到「账号」group 顶部（列表上方）；切换条紧跟 ghead，图网格与下方列表留间距。
+  return '<div class="insight-switch" id="insSwitch_accounts">'
     +INS_VIEWS.accounts.map(v=>'<button type="button" data-insview="'+v.k+'">'+v.n+'</button>').join("")
     +'<button type="button" data-insview="all">全部</button>'
-    +'</div><div class="insight-grid">'
+    +'</div><div class="insight-grid" style="margin-bottom:12px">'
     +'<div class="insight-card" id="insBalance">'
       +'<div class="insight-title">账号余额/消耗</div>'
       +'<div class="insight-desc" id="insBalanceDesc"></div>'

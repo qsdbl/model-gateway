@@ -383,15 +383,13 @@ def _kind(m: dict[str, Any], tags: list[str]) -> str:
     return "chat"
 
 
-def fetch_models() -> list[dict[str, Any]]:
-    """模型目录：GET /console/enterprises/personal/models 返回 200。
+def _fetch_models_with(label: str | None) -> list[dict[str, Any]]:
+    """用**指定账号**的凭据拉一次模型目录。
 
-    返回字段（P15 起带真实倍率与能力；P16 补全描述/标签/生成类/推荐集）：
-      model_name / display_name / credits_factor / is_free / pricing /
-      tools / image / context_window / description / tags / badge /
-      kind / recommended / is_default
+    R2.91：显式传 label 给 `_load_credential_meta`，绕开 `_ACCOUNT` contextvar——
+    拉目录是全局运维动作，不该跟当前推理账号绑定。token 只在内存，不进日志。
     """
-    token, uid = _load_credential()
+    token, uid, _ = _load_credential_meta(label)
     req = urllib.request.Request(
         BASE_URL + "/console/enterprises/personal/models",
         headers={**_headers(token, uid), "Accept": "application/json"},
@@ -400,7 +398,12 @@ def fetch_models() -> list[dict[str, Any]]:
         with urllib.request.urlopen(req, timeout=20) as r:
             data = json.loads(r.read().decode("utf-8"))
     except Exception as e:
-        raise UpstreamError(f"models fetch failed: {type(e).__name__}")
+        raise UpstreamError(f"models fetch failed for {label}: {type(e).__name__}")
+    return _parse_catalog(data)
+
+
+def _parse_catalog(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """把目录响应解析成标准模型行（从 fetch_models 拆出，供多账号复用）。"""
     payload = data.get("data") or {}
     # 推荐集：WorkBuddy 客户端模型下拉里出现的名单（agents 里 name=cli 的 models）。
     # 用户反馈「网关列表比客户端还长」，就用这份真实名单做「常用」筛选依据。
@@ -466,6 +469,49 @@ def fetch_models() -> list[dict[str, Any]]:
                     "recommended": bool(recommended) and name in recommended,
                 })
     return out
+
+
+# R2.91：上次成功拉到目录的账号，下次优先用它（避免每轮都从失效账号试起）。
+# 进程内即可；失败不写，只记成功者，避免把偶发失败账号永久拉黑。
+_CATALOG_ACCOUNT: str | None = None
+
+
+def fetch_models() -> list[dict[str, Any]]:
+    """拉模型目录，自动挑一个**当前能用**的账号。
+
+    R2.91 根因：旧版固定用 `_load_credential()`（contextvar 为空时回落到凭据目录
+    第一个 / GATEWAY_WB_CREDENTIAL）。那个账号一旦 401，`fetch_models()` 抛异常，
+    `catalog()` 降级返回空列表 → 免费池误判「官方下架全部免费模型」、调度选不出
+    候选、请求显示「未知」——全是同一个失效账号的连带症状，并非官方真下架。
+
+    现在遍历所有已知账号（上次成功者排最前），第一个拉成功的返回并记住账号；
+    全失败才抛异常，让 catalog() 照旧降级。这样某个账号失效不影响全局目录。
+
+    注意：这里只决定「用谁拉目录」，不改 `_ACCOUNT` contextvar，也不影响推理时
+    调度器选的账号——拉目录是全局运维动作，与单次请求的账号完全解耦。
+    """
+    global _CATALOG_ACCOUNT
+    accounts = list(known_accounts())
+    if not accounts:
+        # 单账号部署：没有凭据目录，沿用默认凭据（环境变量或默认路径）拉一次。
+        return _fetch_models_with(None)
+    # 上次成功者排最前，其余保持字典顺序（稳定可预期）。
+    order = ([_CATALOG_ACCOUNT] if _CATALOG_ACCOUNT in accounts else []) + [
+        a for a in accounts if a != _CATALOG_ACCOUNT
+    ]
+    last_error: Exception | None = None
+    for label in order:
+        try:
+            rows = _fetch_models_with(label)
+            _CATALOG_ACCOUNT = label
+            return rows
+        except Exception as exc:  # noqa: BLE001 —— 逐个账号尝试，失败换下一个
+            last_error = exc
+            continue
+    raise UpstreamError(
+        f"models fetch failed for all {len(order)} accounts: "
+        f"{type(last_error).__name__ if last_error else 'unknown'}"
+    )
 
 
 _GROUP_LABELS = {

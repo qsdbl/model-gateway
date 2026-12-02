@@ -705,6 +705,9 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
   background:var(--surface-2);color:var(--label-2);cursor:pointer}
 .hseg button:last-child{border-right:0}
 .hseg button[aria-pressed="true"]{background:var(--accent);color:#fff}
+/* R2.92：记录页统一视图切换条——7 按钮（调度3+分析4），加宽适配触摸与窄屏换行。 */
+.hseg.reqview{flex-wrap:wrap}
+.hseg.reqview button{padding:6px 13px;font-size:12px;line-height:16px}
 .hwarn{color:var(--warn,#BA7517)}
 /* 峰值标注：Apple HIG caption1 12/16；数值用强调色，不抢正文 */
 .hpeak{font-size:12px;line-height:16px;color:var(--label-2);margin-top:8px}
@@ -4842,6 +4845,17 @@ function bindSecurity(){
 /* R1.5：默认视图 = "recent"（最近使用模型列表），用户要据此判断 low/high 实际调用。 */
 let SW={segs:[],view:"recent",timer:null,idx:0,chart:null,bound:false,filter:"free",hidden:0,
   range:0,cacheHit:null};   // R2.28：时间轴范围（秒）：0=全部/300=近5分钟/3600=近1小时；R2.75：cacheHit=今日缓存命中汇总
+/* R2.92：记录页统一视图——active="sw"（调度视图：最近使用/流向图/时间轴）或
+   "ins"（执行分析图：按小时/耗时分布/token分布）。两内容区互斥显隐，共用一条按钮条。 */
+const REQ={active:"sw"};
+/* 切换记录页主内容区：showIns=true 显示 INS 图区、隐藏 SW 内容；否则反之。 */
+function reqShowArea(showIns){
+  REQ.active=showIns?"ins":"sw";
+  const swc=document.getElementById("swContentArea");
+  const ins=document.getElementById("insRequestsArea");
+  if(swc) swc.style.display=showIns?"none":"";
+  if(ins) ins.style.display=showIns?"":"none";
+}
 
 /* R2.66：模型名统一走 display_name（hunyuan-chat → Hunyuan-Turbos）。
    swLabel() 同时是时间轴的 row key，这里改一处即可保证图表/文字明细/回放全部一致。 */
@@ -4988,7 +5002,20 @@ function switchHistoryHTML(segs){
   if(SW.timer){clearInterval(SW.timer);SW.timer=null;}
   if(SW.chart){SW.chart.dispose();SW.chart=null;}
   SW.bound=false;
-  if(!segs||!segs.length){ SW.segs=[]; return ""; }
+  // R2.92：即使无调度段也要渲染统一切换条，否则 INS 三图按钮无从触发。
+  if(!segs||!segs.length){
+    SW.segs=[];
+    return `<div class="group"><div class="ghead">调度切换</div>
+      <div class="hseg reqview" id="swSeg" style="margin-bottom:6px">
+        <button type="button" data-swview="recent" aria-pressed="true">最近使用</button>
+        <button type="button" data-swview="flow" aria-pressed="false">流向图</button>
+        <button type="button" data-swview="time" aria-pressed="false">时间轴回放</button>
+        <button type="button" data-insview="insHourly" aria-pressed="false">按小时</button>
+        <button type="button" data-insview="insLatency" aria-pressed="false">耗时分布</button>
+        <button type="button" data-insview="insToken" aria-pressed="false">token分布</button>
+        <button type="button" data-insview="all" aria-pressed="false">全部</button>
+      </div><div id="swContentArea"></div>${insRequestsHTML()}</div>`;
+  }
   SW.segs=segs; SW.idx=0;
   const tc=swPoolCounts();
   // R2.34：池占比——绿色=免费池、灰色=付费池，做成「全部」按钮内的迷你堆叠条。
@@ -4998,11 +5025,19 @@ function switchHistoryHTML(segs){
   return `<div class="group">
     <div class="ghead">调度切换 · 最近 ${segs.length} 段</div>
     <div id="cacheHitBar">${cacheHitBarHTML()}</div>
-    <div class="hseg" id="swSeg" style="margin-bottom:6px">
+    <!-- R2.92：视图切换条统一——调度视图（最近使用/流向图/时间轴）+ 执行分析图
+         （按小时/耗时分布/token分布）合并到一条按钮条；按钮加宽便于点按。 -->
+    <div class="hseg reqview" id="swSeg" style="margin-bottom:6px">
       <button type="button" data-swview="recent" aria-pressed="${SW.view==="recent"?"true":"false"}">最近使用</button>
       <button type="button" data-swview="flow" aria-pressed="${SW.view==="flow"?"true":"false"}">流向图</button>
       <button type="button" data-swview="time" aria-pressed="${SW.view==="time"?"true":"false"}">时间轴回放</button>
+      <button type="button" data-insview="insHourly" aria-pressed="false">按小时</button>
+      <button type="button" data-insview="insLatency" aria-pressed="false">耗时分布</button>
+      <button type="button" data-insview="insToken" aria-pressed="false">token分布</button>
+      <button type="button" data-insview="all" aria-pressed="false">全部</button>
     </div>
+    <!-- R2.92：调度视图内容区——切到执行分析图视图时整体隐藏。 -->
+    <div id="swContentArea">
     <!-- R2.32：范围与池过滤合并成一行——范围在前、池在后，播放按钮行尾（仅时间轴用）。
          两者本就只在 flow/time 出现、recent 都隐藏，合并无功能影响。窄屏压缩边距 +
          overflow-x:auto 兜底，避免一行放不下把按钮挤没。 -->
@@ -5032,7 +5067,10 @@ function switchHistoryHTML(segs){
     </div>
     <details style="margin-top:10px"><summary style="font-size:13px;color:var(--label-3);cursor:pointer">展开文字明细</summary>
       <div class="card scroll-list" id="swDetailList" style="margin-top:8px">${swDetailRowsHTML(segs)}</div>
-    </details></div>`;
+    </details>
+    </div><!-- /swContentArea -->
+    ${insRequestsHTML()}
+    </div>`;
 }
 
 /* R2.66：文字明细列表抽成独立函数——liveRefresh 每 5 秒只重绘这一块，
@@ -5053,6 +5091,8 @@ function swDetailRowsHTML(segs){
 }
 
 function swInitChart(){
+  // R2.92：请求页默认落在调度视图，先确保 INS 图区隐藏、SW 内容区可见。
+  reqShowArea(false);
   bindSwEvents();
   if(SW.view==="recent"){ swDrawRecent(); return; }
   if(!window.echarts||!SW.segs.length) return;
@@ -5065,6 +5105,9 @@ function swInitChart(){
 function bindSwEvents(){
   if(SW.bound) return; SW.bound=true;
   document.querySelectorAll("[data-swview]").forEach(b=>b.addEventListener("click",()=>{
+    // R2.92：切回调度视图——显示 SW 内容区、隐藏 INS 图区，清掉 INS 按钮高亮。
+    reqShowArea(false);
+    document.querySelectorAll("#swSeg [data-insview]").forEach(x=>x.setAttribute("aria-pressed","false"));
     SW.view=b.dataset.swview;
     document.querySelectorAll("[data-swview]").forEach(x=>x.setAttribute("aria-pressed",String(x===b)));
     const recent=SW.view==="recent";
@@ -5478,11 +5521,12 @@ function renderRequests(items,sw){
   const hist=switchHistoryHTML(sw);
   // R2.87：重绘会重建 DOM → 先释放本 tab 的图表实例，避免 canvas 冲突/泄漏
   insDispose();
+  // R2.92：INS 图区已由 switchHistoryHTML 嵌入统一 group（切换条下方），此处不再重复拼。
   if(!items||!items.length){
-    body.innerHTML=hist+insRequestsHTML()+'<div class="empty">还没有请求</div>';
+    body.innerHTML=hist+'<div class="empty">还没有请求</div>';
     swInitChart(); bindInsights("requests"); loadInsights("requests"); return;
   }
-  body.innerHTML=hist+`<div class="group"><div class="ghead">Token 调用记录 · 最近 ${items.length} 条</div><div class="card scroll-list" id="reqList">${reqRowsHTML(items)}</div></div>`+insRequestsHTML();
+  body.innerHTML=hist+`<div class="group"><div class="ghead">Token 调用记录 · 最近 ${items.length} 条</div><div class="card scroll-list" id="reqList">${reqRowsHTML(items)}</div></div>`;
   swInitChart(); bindInsights("requests"); loadInsights("requests");
 }
 
@@ -6637,7 +6681,10 @@ function insApplyView(scope,rerender){
   });
 }
 function box_switch_buttons(scope,cur){
-  const host=document.getElementById("insSwitch_"+scope); if(!host) return;
+  // R2.92：requests 的切换条已并入顶部统一 reqview（#swSeg）；accounts 仍在独立条。
+  const host=scope==="requests"?document.getElementById("swSeg")
+                              :document.getElementById("insSwitch_"+scope);
+  if(!host) return;
   host.querySelectorAll("[data-insview]").forEach(b=>{
     const k=b.dataset.insview;
     b.setAttribute("aria-pressed",String(k===(cur||"all")));
@@ -6916,7 +6963,6 @@ function insToken(){
     sel.value=INS.ui.tokenModel||"";
   }
   const desc=box.querySelector("#insTokenDesc");
-  if(desc) desc.textContent="这里是单次请求实际发送的 prompt 长度（系统提示＋待译文本＋指令），不是模型上下文窗口上限。";
   const chartBox=box.querySelector("#insTokenChart");
   if(!models.length){
     insClear("requests","token",chartBox);
@@ -6924,25 +6970,30 @@ function insToken(){
     return;
   }
   const m=byModel[INS.ui.tokenModel]||byModel[models[0]];
-  const b=m.buckets||{}, shades=["#DCE8F5","#BCD3EC","#8FB6E0","#5B90CD","#2F6FB4","#185FA5"];
-  const legend=insLegend([{c:"#5B90CD",t:"每次请求的 prompt token 数；占比＝该区间次数 ÷ 该模型总次数（"+m.n+" 次）"}]);
+  const b=m.buckets||{};
+  // R2.92：桶标签由后端按真实 token 值域自适应生成（旧固定 6 桶让 95% 挤在 >2K）。
+  const labels=(d.token_buckets&&d.token_buckets.labels)||INS_TOKEN_BUCKETS;
+  const shades=["#DCE8F5","#BCD3EC","#8FB6E0","#5B90CD","#2F6FB4","#185FA5"];
+  const colorAt=i=>shades[i%shades.length];
+  if(desc) desc.textContent="这里是单次请求实际发送的 prompt 长度（系统提示＋待译文本＋指令），不是模型上下文窗口上限。区间按本次数据自动划分，让分布落在图中。";
+  const legend=insLegend([{c:"#5B90CD",t:"每次请求的 prompt token 数；区间按真实分布自适应；占比＝该区间次数 ÷ 该模型总次数（"+m.n+" 次）"}]);
   const lg=box.querySelector("#insTokenLegend"); if(lg) lg.innerHTML=legend;
   const c=insChart("requests","token",chartBox,th);
   const narrowT=insNarrow(chartBox,"token");
   c.setOption({
     backgroundColor:"transparent",
-    grid:{left:8,right:16,top:16,bottom:(narrowT?44:48),containLabel:true},
+    grid:{left:8,right:16,top:16,bottom:(narrowT?48:52),containLabel:true},
     tooltip:{trigger:"axis",axisPointer:{type:"shadow"},
-      formatter:p=>{const i=p[0].dataIndex,k=INS_TOKEN_BUCKETS[i],v=p[0].value;
+      formatter:p=>{const i=p[0].dataIndex,k=labels[i],v=p[0].value;
         return k+" token<br>"+v+" 次 · "+(m.n?(v/m.n*100).toFixed(1):"0.0")+"%";}},
     legend:{show:false},
-    xAxis:{type:"category",data:INS_TOKEN_BUCKETS,axisLine:{lineStyle:{color:th.grid}},
-      axisLabel:{color:th.sub,fontSize:(narrowT?9:10),rotate:(narrowT?30:0),interval:0}},
+    xAxis:{type:"category",data:labels,axisLine:{lineStyle:{color:th.grid}},
+      axisLabel:{color:th.sub,fontSize:(narrowT?9:10),rotate:(narrowT?35:(labels.length>6?25:0)),interval:0,hideOverlap:true}},
     yAxis:{type:"value",name:"次数",nameTextStyle:{color:th.sub,fontSize:11},
       axisLine:{lineStyle:{color:th.grid}},splitLine:{lineStyle:{color:th.grid}},
       axisLabel:{color:th.sub,fontSize:10}},
-    series:[{type:"bar",data:INS_TOKEN_BUCKETS.map((k,i)=>b[k]||0),barMaxWidth:40,
-      itemStyle:{color:p=>shades[p.dataIndex]}}],
+    series:[{type:"bar",data:labels.map(k=>b[k]||0),barMaxWidth:40,
+      itemStyle:{color:p=>colorAt(p.dataIndex)}}],
   },true);
 }
 
@@ -7084,11 +7135,8 @@ function insPareto(){
 
 /* ---------- 容器 HTML 片段（由各 renderXxx 插入） ---------- */
 function insRequestsHTML(){
-  return '<div class="group"><div class="ghead">网关执行分析 · 请求</div>'
-    +'<div class="insight-switch" id="insSwitch_requests">'
-      +INS_VIEWS.requests.map(v=>'<button type="button" data-insview="'+v.k+'">'+v.n+'</button>').join("")
-      +'<button type="button" data-insview="all">全部</button>'
-    +'</div><div class="insight-grid">'
+  // R2.92：切换条已并入顶部统一 reqview，这里只出图区（带 id 供统一显隐控制）。
+  return '<div class="insight-grid" id="insRequestsArea">'
     +'<div class="insight-card full" id="insHourly">'
       +'<div class="insight-title">请求数·亲和命中·缓存命中（按小时）</div>'
       +'<div class="insight-desc" id="insHourlyDesc"></div>'
@@ -7111,7 +7159,7 @@ function insRequestsHTML(){
       +'<select id="insTokenSel" aria-label="选择模型"></select></div>'
       +'<div id="insTokenLegend"></div>'
       +'<div class="insight-chart" id="insTokenChart"></div></div>'
-    +'</div></div>';
+    +'</div>';
 }
 function insAccountsHTML(){
   // R2.91：放到「账号」group 顶部（列表上方）；切换条紧跟 ghead，图网格与下方列表留间距。
@@ -7152,9 +7200,16 @@ function bindInsights(scope){
   // R2.88：先定默认视图（桌面全部/手机第一张）再立即应用初始显隐，避免先闪一下全图。
   insViewInit(scope); insApplyView(scope);
   // 分组切换标签——只切 DOM 显隐 + resize，不重拉数据、不 dispose 实例。
-  document.querySelectorAll("#insSwitch_"+scope+" [data-insview]").forEach(b=>{
+  // R2.92：requests 的按钮在顶部统一 reqview（#swSeg），accounts 仍在独立条。
+  const switchSel=scope==="requests"?"#swSeg [data-insview]":"#insSwitch_"+scope+" [data-insview]";
+  document.querySelectorAll(switchSel).forEach(b=>{
     b.onclick=()=>{
       INS.ui.viewFor[scope]=b.dataset.insview==="all"?"all":b.dataset.insview;
+      if(scope==="requests"){
+        // 切到分析图：显示 INS 图区、隐藏 SW 内容区，清掉 SW 三个按钮高亮。
+        reqShowArea(true);
+        document.querySelectorAll("#swSeg [data-swview]").forEach(x=>x.setAttribute("aria-pressed","false"));
+      }
       insApplyView(scope,true);
     };
   });

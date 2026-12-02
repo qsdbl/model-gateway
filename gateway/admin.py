@@ -2600,6 +2600,8 @@ async def api_requests(request: Request) -> dict:
         "actual_credit": r["actual_credit"],        # 可取得的真实扣费；NULL=未知
         "cached_tokens": r.get("cached_tokens"),    # R2.75：本次缓存命中 token；NULL=未知
         "prompt_tokens": r.get("prompt_tokens"),    # R2.75：真实输入 token（缓存命中率分母）
+        "ttfb_ms": r.get("ttfb_ms"),                # R2.80：首内容帧时延；NULL=没观测（≠0）
+        "max_gap_ms": r.get("max_gap_ms"),          # R2.80：相邻内容帧最大间隔；NULL=没观测（≠0）
         "stream": bool(r["stream"]),
     } for r in rows]}
 

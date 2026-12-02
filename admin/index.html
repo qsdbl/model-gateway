@@ -1148,6 +1148,10 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
 .insight-legend .sw.line{height:3px;width:14px;border-radius:2px}
 .insight-chart{width:100%;height:260px;margin-top:8px}
 .insight-chart.tall{height:300px}
+/* R2.93：请求画像——耗时分布 + token 分布一左一右，共用一个标题。 */
+.profile-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:10px}
+.profile-grid .subcard{background:var(--surface-2);border-radius:10px;padding:12px;min-width:0}
+.profile-grid .subcard .insight-title{font-size:13px}
 .insight-empty{font-size:12px;color:var(--label-3);padding:24px 0;text-align:center}
 /* R2.88：分组内图表切换器——标签条切换「看哪张图」，省空间且保留"全部"对比。 */
 .insight-switch{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
@@ -1155,7 +1159,7 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
   border-radius:7px;background:var(--surface-2);color:var(--label-2);cursor:pointer}
 .insight-switch button[aria-pressed="true"]{background:var(--accent);color:#fff;border-color:var(--accent)}
 .insight-card[hidden]{display:none!important}
-@media(max-width:720px){.insight-grid{grid-template-columns:1fr}.insight-chart{height:240px}}
+@media(max-width:720px){.insight-grid{grid-template-columns:1fr}.insight-chart{height:240px}.profile-grid{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -5011,9 +5015,7 @@ function switchHistoryHTML(segs){
         <button type="button" data-swview="flow" aria-pressed="false">流向图</button>
         <button type="button" data-swview="time" aria-pressed="false">时间轴回放</button>
         <button type="button" data-insview="insHourly" aria-pressed="false">按小时</button>
-        <button type="button" data-insview="insLatency" aria-pressed="false">耗时分布</button>
-        <button type="button" data-insview="insToken" aria-pressed="false">token分布</button>
-        <button type="button" data-insview="all" aria-pressed="false">全部</button>
+        <button type="button" data-insview="insProfile" aria-pressed="false">请求画像</button>
       </div><div id="swContentArea"></div>${insRequestsHTML()}</div>`;
   }
   SW.segs=segs; SW.idx=0;
@@ -5032,9 +5034,7 @@ function switchHistoryHTML(segs){
       <button type="button" data-swview="flow" aria-pressed="${SW.view==="flow"?"true":"false"}">流向图</button>
       <button type="button" data-swview="time" aria-pressed="${SW.view==="time"?"true":"false"}">时间轴回放</button>
       <button type="button" data-insview="insHourly" aria-pressed="false">按小时</button>
-      <button type="button" data-insview="insLatency" aria-pressed="false">耗时分布</button>
-      <button type="button" data-insview="insToken" aria-pressed="false">token分布</button>
-      <button type="button" data-insview="all" aria-pressed="false">全部</button>
+      <button type="button" data-insview="insProfile" aria-pressed="false">请求画像</button>
     </div>
     <!-- R2.92：调度视图内容区——切到执行分析图视图时整体隐藏。 -->
     <div id="swContentArea">
@@ -6632,7 +6632,8 @@ const INS={
 /* 三组图的切换标签：key=scope，value=[{k,title}]。viewFor[scope]="all" 或某个 k。
    桌面默认 all（信息密度高、可对比）；手机默认第一张（省空间，点标签再看别的）。 */
 const INS_VIEWS={
-  requests:[{k:"insHourly",n:"按小时"},{k:"insLatency",n:"耗时分布"},{k:"insToken",n:"token分布"}],
+  // R2.93：耗时分布+token分布合并为「请求画像」一页（一左一右），删掉与「按小时」重复的「全部」按钮。
+  requests:[{k:"insHourly",n:"按小时"},{k:"insProfile",n:"请求画像"}],
   accounts:[{k:"insBalance",n:"余额/消耗"},{k:"insCumulative",n:"累计消耗"}],
   routes:[{k:"insPareto",n:"负载帕累托"}],
 };
@@ -6643,13 +6644,24 @@ function insDefaultView(scope){
 }
 function insViewInit(scope){
   // null=用户还没选过：按屏宽定默认（桌面全部、手机第一张）；非 null 保留用户选择。
-  if(INS.ui.viewFor[scope]==null) INS.ui.viewFor[scope]=insDefaultView(scope);
+  const cur=INS.ui.viewFor[scope];
+  // R2.93：视图精简后（requests 去掉 insLatency/insToken/全部），旧会话里残留的
+  // 非合法 key 会导致所有图 hidden → 空图；这里校验，非法值回落到默认。
+  const valid=(INS_VIEWS[scope]||[]).map(v=>v.k).concat("all");
+  if(cur==null || (cur!=="all" && !valid.includes(cur))) INS.ui.viewFor[scope]=insDefaultView(scope);
 }
 /* 应用视图切换：只切 DOM 显隐，不 dispose 实例；显示后 resize() 保险。 */
 const INS_CHART_KEY={insHourly:"requests:hourly",insLatency:"requests:latency",insToken:"requests:token",
   insBalance:"accounts:balance",insCumulative:"accounts:cumulative",insPareto:"routes:pareto"};
+// R2.93：请求画像是一个组合视图，内含耗时环 + token 柱两张图，渲染/resize 都要带上两个实例。
+const INS_CHART_KEY_MULTI={insProfile:["requests:latency","requests:token"]};
 const INS_RENDER={insHourly:()=>insHourly(),insLatency:()=>insLatency(),insToken:()=>insToken(),
+  insProfile:()=>{insLatency();insToken();},
   insBalance:()=>insBalance(),insCumulative:()=>insCumulative(),insPareto:()=>insPareto()};
+function insResizeView(k){
+  const keys=INS_CHART_KEY_MULTI[k]||[INS_CHART_KEY[k]];
+  keys.forEach(kk=>{const c=INS.charts[kk]; if(c) try{c.resize();}catch(e){}});
+}
 /* 重渲染某 scope 当前可见的图：容器由 hidden 变可见后，按新宽度重算窄屏判据
    （interval/rotate 写死在 option 里，resize() 不会重算），再 resize 实例。
    用于「切换标签显示」和「窗口缩放」两个场景。 */
@@ -6661,7 +6673,7 @@ function insRerenderVisible(scope){
     const el=document.getElementById(v.k);
     if(el && !el.hidden && typeof INS_RENDER[v.k]==="function"){
       INS_RENDER[v.k]();
-      const c=INS.charts[INS_CHART_KEY[v.k]]; if(c) try{c.resize();}catch(e){}
+      insResizeView(v.k);
     }
   });
 }
@@ -6676,9 +6688,7 @@ function insApplyView(scope,rerender){
   // 切换标签时 rerender=true：刚显示的图按新宽度重算 option，避免沿用隐藏期的窄屏刻度。
   if(rerender){ insRerenderVisible(scope); return; }
   // 数据渲染流程里rerender=false：图刚渲染过，只 resize 一次量宽即可。
-  vs.filter(v=>cur==="all"||cur===v.k).forEach(v=>{
-    const c=INS.charts[INS_CHART_KEY[v.k]]; if(c) try{c.resize();}catch(e){}
-  });
+  vs.filter(v=>cur==="all"||cur===v.k).forEach(v=>insResizeView(v.k));
 }
 function box_switch_buttons(scope,cur){
   // R2.92：requests 的切换条已并入顶部统一 reqview（#swSeg）；accounts 仍在独立条。
@@ -7147,18 +7157,23 @@ function insRequestsHTML(){
       +'<select id="insHourlySel" aria-label="选择账号"></select></div>'
       +'<div id="insHourlyLegend"></div>'
       +'<div class="insight-chart tall" id="insHourlyChart"></div></div>'
-    +'<div class="insight-card" id="insLatency">'
-      +'<div class="insight-title">请求耗时分布</div>'
-      +'<div class="insight-desc" id="insLatencyDesc"></div>'
-      +'<div id="insLatencyLegend"></div>'
-      +'<div class="insight-chart" id="insLatencyChart"></div></div>'
-    +'<div class="insight-card" id="insToken">'
-      +'<div class="insight-title">每次请求的 prompt token 分布</div>'
-      +'<div class="insight-desc" id="insTokenDesc"></div>'
-      +'<div class="insight-ctrl"><label style="font-size:12px;color:var(--label-2)">模型</label>'
-      +'<select id="insTokenSel" aria-label="选择模型"></select></div>'
-      +'<div id="insTokenLegend"></div>'
-      +'<div class="insight-chart" id="insTokenChart"></div></div>'
+    +'<div class="insight-card full" id="insProfile">'
+      +'<div class="insight-title">请求画像 · 耗时分布与 prompt token 分布</div>'
+      +'<div class="insight-desc">同一个视图里对比「单次请求花了多久」与「单次请求发了多少 prompt token」——两者都按本次数据分布统计，横轴区间自适应。</div>'
+      +'<div class="profile-grid">'
+      +'<div class="subcard" id="insLatency">'
+        +'<div class="insight-title">请求耗时分布</div>'
+        +'<div class="insight-desc" id="insLatencyDesc"></div>'
+        +'<div id="insLatencyLegend"></div>'
+        +'<div class="insight-chart" id="insLatencyChart"></div></div>'
+      +'<div class="subcard" id="insToken">'
+        +'<div class="insight-title">每次请求的 prompt token 分布</div>'
+        +'<div class="insight-desc" id="insTokenDesc"></div>'
+        +'<div class="insight-ctrl"><label style="font-size:12px;color:var(--label-2)">模型</label>'
+        +'<select id="insTokenSel" aria-label="选择模型"></select></div>'
+        +'<div id="insTokenLegend"></div>'
+        +'<div class="insight-chart" id="insTokenChart"></div></div>'
+      +'</div></div>'
     +'</div>';
 }
 function insAccountsHTML(){

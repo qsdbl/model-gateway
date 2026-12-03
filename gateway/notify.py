@@ -109,6 +109,167 @@ def _current_free_pool_text() -> str:
         return ""
 
 
+def _fmt_reset_at(ts: float | None) -> str:
+    if not ts:
+        return ""
+    try:
+        return datetime.fromtimestamp(float(ts)).strftime("%m-%d %H:%M")
+    except Exception:
+        return ""
+
+
+def _free_pool_overview(*, trigger_account: str, trigger_model: str,
+                        reset_at: float | None) -> tuple[list[tuple], int, int]:
+    """DB 口径的免费池现状，只列 WorkBuddy 官方免费池账号。
+
+    只读本地 SQLite，不在这条旁路提醒里打上游：发信发生在 cooldown 写入时，
+    不能为了「顺便展示积分」把请求路径拖慢。口径：
+    - 失效：后台停用 / 凭据失效 / 429 code 6004（红色）；
+    - 冷却中：其他临时冷却（琥珀色，不算失效也不算可用）；
+    - 正常：无生效冷却（绿色）。
+    积分取最近 quota 快照；快照明确查不到时才回退账号表账面值，并标注来源。
+    """
+    try:
+        from . import daily_report
+        pairs = daily_report._accounts()
+    except Exception:
+        pairs = []
+    try:
+        db_rows = store.list_accounts()
+    except Exception:
+        db_rows = []
+    db_by_label = {str(r.get("label") or ""): r for r in db_rows}
+
+    labels: list[str] = []
+    for platform, label, _path in pairs:
+        if str(platform).lower() == "workbuddy" and label not in labels:
+            labels.append(label)
+    if not labels:
+        for label, row in db_by_label.items():
+            if str(row.get("platform") or "").lower() == "workbuddy":
+                labels.append(label)
+    if trigger_account and trigger_account not in labels:
+        labels.insert(0, trigger_account)
+
+    try:
+        from .freepool import official_free_names
+        free_names = set(official_free_names())
+    except Exception:
+        free_names = set()
+    if trigger_model:
+        free_names.add(trigger_model)
+
+    try:
+        cooldowns = store.list_cooldowns()
+    except Exception:
+        cooldowns = []
+    cd_by_label: dict[str, list[dict]] = {}
+    for c in cooldowns:
+        c_reason = str(c.get("reason") or "")
+        is_free_cd = c.get("model_name") in free_names
+        is_account_cd = (c.get("model_name") == "*" and any(
+            k in c_reason for k in ("凭据", "401", "停用", "额度")))
+        if is_free_cd or is_account_cd:
+            cd_by_label.setdefault(str(c.get("account_label") or ""), []).append(c)
+
+    built: list[tuple[str, tuple, int]] = []
+    ok_count = 0
+    for label in labels:
+        row_db = db_by_label.get(label) or {}
+        cds = cd_by_label.get(label) or []
+        cd = next((c for c in cds if c.get("model_name") == trigger_model), None)
+        if cd is None and cds:
+            cd = cds[0]
+        if label == trigger_account and cd is None:
+            # 调用方已经确认这次是 6004；即使 cooldown 写入竞态还没落库，
+            # 触发账号也必须在这封邮件里被标成失效，不能自己看起来是正常。
+            cd = {"reason": "6004", "until_at": reset_at}
+        reason = str((cd or {}).get("reason") or "")
+        until = float((cd or {}).get("until_at") or 0) or None
+
+        enabled = row_db.get("enabled")
+        status, fg, bg, fill, track, pct, detail = (
+            "正常", "#0F6E56", "#E1F5EE", "#0F6E56", "#E1F5EE", 100, "")
+        if enabled is not None and not enabled:
+            status, fg, bg, fill, track, pct = (
+                "失效", "#A32D2D", "#FEE2E2", "#A32D2D", "#FEE2E2", 0)
+            detail = "后台已停用"
+        elif "6004" in reason or "额度" in reason or "配额" in reason:
+            status, fg, bg, fill, track, pct = (
+                "失效", "#A32D2D", "#FEE2E2", "#A32D2D", "#FEE2E2", 0)
+            detail = "免费额度用完"
+        elif "凭据" in reason or "401" in reason:
+            status, fg, bg, fill, track, pct = (
+                "失效", "#A32D2D", "#FEE2E2", "#A32D2D", "#FEE2E2", 0)
+            detail = "授权失效"
+        elif "临时禁用" in reason:
+            status, fg, bg, fill, track, pct = (
+                "失效", "#A32D2D", "#FEE2E2", "#A32D2D", "#FEE2E2", 0)
+            detail = "后台临时禁用"
+        elif cd:
+            status, fg, bg, fill, track, pct = (
+                "冷却中", "#854F0B", "#FEF3C7", "#854F0B", "#FEF3C7", 0)
+            detail = "临时冷却"
+        else:
+            ok_count += 1
+            detail = "可用"
+
+        q = None
+        try:
+            q = store.latest_quota(label)
+        except Exception:
+            q = None
+        balance = row_db.get("balance")
+        balance_ts = float(row_db.get("balance_checked_at") or 0)
+        quota_ts = float((q or {}).get("ts") or 0)
+        available = total = None
+        source = ""
+        if q and q.get("available") is not None and (not balance_ts or quota_ts >= balance_ts):
+            available, total, source = q.get("available"), q.get("quota_total"), "可用"
+        elif balance is not None:
+            available, source = balance, "账面"
+        elif q and q.get("available") is not None:
+            available, total, source = q.get("available"), q.get("quota_total"), "可用"
+
+        if available is not None:
+            try:
+                points = f"{source} {float(available):.2f} 积分"
+                if total:
+                    points += f"/{float(total):.0f}"
+            except (TypeError, ValueError):
+                points = "积分未知"
+        else:
+            points = "积分未知"
+
+        metrics_parts = []
+        if detail:
+            metrics_parts.append(detail)
+        reset_text = _fmt_reset_at(until) or (
+            _fmt_reset_at(reset_at) if label == trigger_account else "")
+        if reset_text:
+            metrics_parts.append(f"{reset_text} 重置")
+        metrics_parts.append(points)
+        if label == trigger_account:
+            metrics_parts.append("本次触发")
+        metrics = " ｜ ".join(metrics_parts)
+
+        bars = [("免费池", pct, fill, track, detail or status)]
+        if available is not None and total:
+            try:
+                ratio = max(0, min(100, float(available) / float(total) * 100))
+                point_fill = "#A32D2D" if ratio <= 10 else "#854F0B" if ratio <= 30 else "#0F6E56"
+                bars.append(("积分", ratio, point_fill, "#F3F4F6",
+                             f"{float(available):.0f}/{float(total):.0f}"))
+            except (TypeError, ValueError, ZeroDivisionError):
+                pass
+        built.append((label, (
+            "WorkBuddy", display_label(label), status, fg, bg, metrics, bars),
+            {"失效": 0, "冷却中": 1, "正常": 2}.get(status, 3)))
+
+    built.sort(key=lambda x: (0 if x[0] == trigger_account else 1, x[2], x[0]))
+    return [row for _label, row, _order in built], ok_count, len(labels)
+
+
 def free_pool_exhausted() -> tuple[bool, str]:
     """判断是否该发「开始消耗积分」提醒，并返回免费池状态文本。
 
@@ -321,46 +482,62 @@ def note_free_exhausted(*, account: str, model: str, platform: str | None = None
         return False
 
     account_disp = display_label(account)
-    plat_disp = (platform or "").strip()
-    if plat_disp:
-        plat_disp = {"workbuddy": "WorkBuddy", "qoder": "Qoder"}.get(
-            plat_disp.lower(), plat_disp)
-    account_row = f"{plat_disp} · {account_disp}" if plat_disp else account_disp
-    reset_text = ""
-    if reset_at:
-        try:
-            reset_text = datetime.fromtimestamp(reset_at).strftime("%m-%d %H:%M")
-        except Exception:
-            reset_text = str(reset_at)
-    why = (reason or "上游返回 429（code 6004）：使用量超出频率限制").strip()
+    reset_text = _fmt_reset_at(reset_at)
+    raw_why = (reason or "上游返回 429（code 6004）：使用量超出频率限制").strip()
+    if "6004" in raw_why:
+        why_short = "429 code 6004：时段额度用完"
+    else:
+        why_short = raw_why[:80] + ("…" if len(raw_why) > 80 else "")
+
+    overview, ok_count, total_count = _free_pool_overview(
+        trigger_account=account, trigger_model=model, reset_at=reset_at)
+    if not overview:
+        # 取数失败也不能丢掉本次触发账号：至少要告诉用户是谁、何时恢复。
+        overview = [(
+            (platform or "WorkBuddy"), account_disp, "失效",
+            "#A32D2D", "#FEE2E2",
+            f"免费额度用完 ｜ {reset_text + ' 重置' if reset_text else '重置时间未知'} ｜ 积分未知",
+            [("免费池", 0, "#A32D2D", "#FEE2E2", "失效")],
+        )]
+    invalid = sum(1 for r in overview if r[2] == "失效")
+    cooling = sum(1 for r in overview if r[2] == "冷却中")
+    pool_text = f"{ok_count}/{total_count} 可用" if total_count else "未知"
 
     subject = "[网关] 免费额度用完"
-    intro = "一个账号的免费模型触发了 429 限额，暂时不能继续用免费模型。"
-    rows = [
-        ("账号", account_row),
-        ("模型", model),
-        ("原因", why),
-        ("重置时间", reset_text or "上游未提供"),
-        ("影响", "该账号的免费模型暂时冷却；其他账号 / 付费模型不受影响"),
+    intro = (
+        f"{account_disp} 的免费模型触发 429（6004）时段额度限制，已暂时退出免费池；"
+        "网关会自动用其他可用账号或付费模型继续。"
+    )
+    text_lines = [
+        intro,
+        f"免费池：{pool_text} ｜ 失效 {invalid} 个 ｜ 冷却中 {cooling} 个",
+        f"本次触发：{account_disp}/{model} ｜ {why_short} ｜ "
+        f"{reset_text + ' 重置' if reset_text else '重置时间未知'}",
+        "",
     ]
-    text = intro + "\n\n" + "\n".join(f"{k}：{v}" for k, v in rows) + "\n"
+    text_lines += [f"{r[1]}：{r[2]} ｜ {r[5]}" for r in overview]
+    text = "\n".join(text_lines)
     footnote = (
-        "当天该账号只提醒一次；重置后自动恢复。这是「额度用完」提醒，"
-        "与「开始消耗积分」是两件事，互不占用提醒名额。"
+        "颜色：绿=可用，红=免费额度失效/授权失效/停用，黄=冷却中；"
+        "条形只表示当前状态，不表示剩余额度百分比。"
+        "只列 WorkBuddy 官方免费池账号（Qoder 无官方免费模型）；积分为最近快照或账面值，"
+        "不同平台不合并。当天该账号只提醒一次，重置后自动恢复；与「开始消耗积分」提醒各自独立。"
     )
     html = mailer.card_html(
         title="免费额度用完",
-        subtitle=f"{date.today().isoformat()} · 账号免费模型触发 429 限额",
-        badge="额度提醒",
-        rows=rows,
+        subtitle=f"{date.today().isoformat()} · 免费池 {pool_text} · "
+                 f"{reset_text + ' 重置' if reset_text else '重置时间未知'}",
+        badge=f"{invalid} 个失效" if invalid else "额度提醒",
+        rows=overview,
         cta="", link="",
         intro=intro,
         footnote=footnote,
-        section_title="本次概况",
-        grad="#854F0B,#B45309",          # 琥珀：需留意但不紧急，区别于扣费的橙
+        section_title="免费池现状",
+        rows_style="bars",
+        grad="#6E2A2A,#8C3838" if invalid else "#854F0B,#B45309",
         button_color="#B45309",
-        badge_fg="#854F0B",
-        badge_bg="#FEF3C7",
+        badge_fg="#A32D2D" if invalid else "#854F0B",
+        badge_bg="#FEE2E2" if invalid else "#FEF3C7",
     )
     ok = _send(subject, text, html=html, mail_id="free_exhausted_429")
     if ok:

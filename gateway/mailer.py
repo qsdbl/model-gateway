@@ -192,6 +192,11 @@ def card_html(
     可选第 7 位 `style_hint`（字符串）：`"sub"` = 从属行（缩进、更小上下边距、弱化 chip），
     用于「账号下的模型明细」这类层级行。老调用只有 6 位，零影响。
     默认 "kv" 是原来的灰标签 + 正文，老邮件零影响。
+    `rows_style="bars"` 在富行下方追加横向状态条：rows 每项为
+    (chip, name, badge, badge_fg, badge_bg, metrics, bars)，其中 bars 是
+    [(label, percent, fill_color, track_color, value_text), ...]。百分比只表达
+    调用方定义的口径（如免费池是否可用），具体含义必须由文案说明，绝不假装有
+    「剩余额度百分比」这种上游没给的数据。
     """
     if rows_style == "table":
         # R2.23：签到日报式富行——每个账号一块：上行 chip+名字+右侧徽章，
@@ -228,6 +233,59 @@ def card_html(
                 f'font-weight:600;background:{b_bg};color:{b_fg};white-space:nowrap;">{_esc(badge_txt)}</span>'
                 '</div>'
                 + metrics_html +
+                '</div>'
+            )
+    elif rows_style == "bars":
+        # 横向状态条：形态参考 Material Design 3 Linear progress indicator
+        # https://m3.material.io/components/progress-indicators/overview
+        # 数值沿用本项目已认可的 card_html 富行/徽章尺度：条高 8px、圆角 999px；
+        # 语义色沿用本文件既有色阶 #0F6E56（可用）/#A32D2D（失效）/#854F0B（冷却）。
+        # 不用 JS、不用 table 嵌 table，兼容邮件客户端；track 颜色本身承担状态语义，
+        # 所以失效项即使 percent=0 也能一眼看成红色，不会被误读成「没数据」。
+        detail = ""
+        for row in rows:
+            chip, name, badge_txt, b_fg, b_bg, metrics = row[:6]
+            bars = row[6] if len(row) > 6 and isinstance(row[6], (list, tuple)) else []
+            chip_bg, chip_fg = ((("#E6F1FB", "#185FA5") if chip == "WorkBuddy"
+                                 else ("#EEEDFE", "#534AB7")))
+            bars_html = ""
+            for bar in bars:
+                bar_label, pct, fill, track, value_text = bar[:5]
+                try:
+                    pct_i = max(0, min(100, int(round(float(pct)))))
+                except (TypeError, ValueError):
+                    pct_i = 0
+                bars_html += (
+                    '<div style="margin-top:8px;">'
+                    '<div style="display:flex;align-items:center;justify-content:space-between;'
+                    'gap:10px;font-size:11px;color:#6b7280;line-height:1.5;margin-bottom:4px;">'
+                    f'<span>{_esc(str(bar_label))}</span>'
+                    f'<span style="color:#374151;">{_esc(str(value_text))}</span>'
+                    '</div>'
+                    f'<div style="height:8px;background:{_esc(str(track))};border-radius:999px;'
+                    'overflow:hidden;">'
+                    f'<div style="height:8px;width:{pct_i}%;background:{_esc(str(fill))};'
+                    'border-radius:999px;"></div>'
+                    '</div>'
+                    '</div>'
+                )
+            metrics_html = (
+                f'<div style="font-size:12px;color:#6b7280;margin-top:6px;line-height:1.7;">'
+                f'{_esc(metrics)}</div>' if metrics else ""
+            )
+            detail += (
+                '<div style="padding:14px 0;border-bottom:1px solid #f3f4f6;">'
+                '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">'
+                '<div style="min-width:0;">'
+                f'<span style="display:inline-block;padding:1px 8px;border-radius:4px;font-size:11px;'
+                f'font-weight:600;background:{chip_bg};color:{chip_fg};margin-right:6px;">{_esc(chip)}</span>'
+                f'<span style="font-size:14px;font-weight:600;color:#111827;word-break:break-all;">'
+                f'{_esc(name)}</span>'
+                '</div>'
+                f'<span style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;'
+                f'font-weight:600;background:{b_bg};color:{b_fg};white-space:nowrap;">{_esc(badge_txt)}</span>'
+                '</div>'
+                + metrics_html + bars_html +
                 '</div>'
             )
     else:

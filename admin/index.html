@@ -1159,7 +1159,15 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
   border-radius:7px;background:var(--surface-2);color:var(--label-2);cursor:pointer}
 .insight-switch button[aria-pressed="true"]{background:var(--accent);color:#fff;border-color:var(--accent)}
 .insight-card[hidden]{display:none!important}
-@media(max-width:720px){.insight-grid{grid-template-columns:1fr}.insight-chart{height:240px}.profile-grid{grid-template-columns:1fr}}
+/* R2.94：账号区整体卡片——顶部两图作为卡片一部分（surface-2 子卡），下方直接账号列表，
+   跟「用量汇总」一样是一整张 card，不再卡片套卡片。 */
+.acct-combined .insight-grid{padding:14px 14px 4px;margin-bottom:0}
+.acct-combined .insight-card{background:var(--surface-2);box-shadow:none;border-radius:10px;padding:12px}
+.acct-combined .insight-chart{height:230px;margin-top:6px}
+@media(max-width:720px){
+  .insight-grid{grid-template-columns:1fr}.insight-chart{height:240px}.profile-grid{grid-template-columns:1fr}
+  .acct-combined .insight-chart{height:220px}
+}
 </style>
 </head>
 <body>
@@ -2492,8 +2500,10 @@ function dayChips(label){
   const canNext=sel<t;   // 字符串 YYYY-MM-DD 字典序即时间序
   // 柱状/折线切换与日期控件同一行（一左一右）；窄屏 .udtop 自动换行。
   const chart=US.chart.get(label)||"bar";
+  // R2.94：切「负载图」时柱状/折线不适用（帕累托是柱+折线交织），置灰禁止点击。
+  const isLoad=(US.metric.get(label)||"requests")==="load";
   const chartSeg=`<div class="hseg">${[["bar","柱状"],["line","折线"]].map(([k,n])=>
-    `<button type="button" data-chart="${k}" aria-pressed="${chart===k}">${n}</button>`).join("")}</div>`;
+    `<button type="button" data-chart="${k}" aria-pressed="${chart===k}"${isLoad?' disabled title="负载图模式下不可用"':""}>${n}</button>`).join("")}</div>`;
   return `<div class="udtop">
     <div class="udays">
       <button type="button" class="ud-nav" data-day-step="-1" aria-label="前一天" title="前一天">${SVG_CHEVRON_L}</button>
@@ -2841,17 +2851,27 @@ function hoursHTML(label,d){
     : `<div class="hpeak">合计 <b>${met.fmt(sumVal)}</b> · 全天</div>`;
 
   // 柱状/折线切换已挪到日期控件同一行（dayChips 里），这里只留维度与模式。
+  // R2.94：全账号汇总额外「负载图」视图（帕累托，数据来自 /insights.pareto_by_mode）。
+  const metricList=label==="__all__"?METRICS.concat([{k:"load",n:"负载图"}]):METRICS;
   const controls=`<div class="hctl">
-    <div class="hseg">${METRICS.map(m=>`<button type="button" data-metric="${m.k}" aria-pressed="${metric===m.k}">${m.n}</button>`).join("")}</div>
-    <div class="hseg">${MODES.map(([k,n])=>`<button type="button" data-mode="${k}" aria-pressed="${mode===k}">${n}</button>`).join("")}</div>
+    <div class="hseg">${metricList.map(m=>`<button type="button" data-metric="${m.k}" aria-pressed="${metric===m.k}">${m.n}</button>`).join("")}</div>
+    <div class="hseg">${MODES.map(([k,n])=>`<button type="button" data-mode="${k}" aria-pressed="${mode===k}" title="负载图模式下切换 all/low/high 负载">${n}</button>`).join("")}</div>
   </div>`;
 
   let graph;
+  /* R2.94：「负载图」视图——用 /insights 的 pareto_by_mode 画帕累托，不走 usage/day 柱状/折线。 */
+  if(metric==="load"){
+    graph='<div class="insight-desc" id="loadParetoDesc" style="margin:8px 0 6px"></div>'
+      +'<div id="loadParetoLegend"></div>'
+      +'<div class="insight-chart tall" id="loadParetoChart"></div>';
+  }
   /* R1.1：全部模式 = low + high 两条线/两段柱；单模式 = 一条/一段。 */
   const showBoth=mode==="all";
   const mval=(h,m)=>hourVal(h,metric,m);
   const bothPeak=Math.max(1,...hrs.flatMap(h=>showBoth?[mval(h,"low"),mval(h,"high")]:[val(h)]));
-  if(chart==="line"){
+  if(metric==="load"){
+    // graph 已在上方设置（负载图容器），不走柱状/折线。
+  }else if(chart==="line"){
     /* 折线用内联 SVG：宽 600 / 高 54 的 viewBox 自适应，点可点开明细。
        polyline 必须 fill=none（规范），实心点用 circle 单独画。 */
     const W=600,H=54,PAD=3,N=Math.max(1,shownHrs.length-1);
@@ -2975,7 +2995,10 @@ function hoursHTML(label,d){
     ? hourBody(label,d,shownHour,sel==null&&!drilled,
         drilled?drillHTML(label,d,shownHour,metric,mode):"")
     : '<div class="uload">点图看那一小时的明细</div>';
-  const body=total
+  // R2.94：负载图视图不显示读数/日期下钻/模型分布（那些都属于 usage/day 口径）。
+  const body=metric==="load"
+    ? `${controls}${graph}`
+    : total
     ? `${controls}${readout}${graph}<div class="hx">${axisTicks().map(t=>`<span>${t}</span>`).join("")}</div>${sum}
        ${gapNote(label,d)}
        ${hourPanel}
@@ -3020,6 +3043,7 @@ async function paintHours(label){
   if(!now) return;
   patchDOM(now,hoursHTML(label,d));
   bindUsage(now,label,day);
+  if((US.metric.get(label)||"requests")==="load") drawLoadPareto();
 }
 
 /* R2.19：某天「最新有数据小时」。今天按已发生小时收敛，历史按最后有数据的小时。
@@ -3065,6 +3089,7 @@ function repaintHours(label){
   patchDOM(host,hoursHTML(label,d));
   const st2=host.querySelector(".scroll-list"); if(st2) st2.scrollTop=top;
   bindUsage(host,label,day);
+  if((US.metric.get(label)||"requests")==="load") drawLoadPareto();
 }
 
 /* R2.65：模型分布行点击 → 弹窗显示该模型按账号 / 按小时的消耗分布。
@@ -3631,8 +3656,10 @@ function renderAccounts(d){
   h+='<div class="group"><div class="ghead">用量汇总</div>'
     +`<div class="card uh-summary-card"><div id="uh-${sid("__all__")}"><div class="uload">加载中…</div></div></div></div>`;
   h+='<div class="group"><div class="ghead">账号</div>';
+  h+='<div class="card acct-combined">';
   h+=insAccountsHTML();
-  h+='<div class="card" style="margin-top:12px">'+ACC.items.map(accountRow).join("")+'</div></div>';
+  h+=ACC.items.map(accountRow).join("");
+  h+='</div></div>';
   h+=addAccountCard();
   h+='<div class="note">今日消耗含官方客户端；24 小时仅本网关；余额不跨平台相加。</div>';
   body.innerHTML=h;
@@ -6040,12 +6067,10 @@ function renderSchedule(d){
   }
   h+=`</div></div>`;
 
-  // R2.87：网关执行分析 ⑥ 账号负载帕累托（路由 tab，调度图之后）
+  // R2.94：帕累托已移入账号 tab「用量汇总」的负载图视图，路由 tab 不再渲染。
   insDispose();
-  h+=insRoutesHTML();
   body.innerHTML=h;
   bindSchedule();
-  loadInsights("routes");
 }
 
 async function saveSchedule(payload){
@@ -6633,16 +6658,19 @@ const INS={
    桌面默认 all（信息密度高、可对比）；手机默认第一张（省空间，点标签再看别的）。 */
 const INS_VIEWS={
   // R2.93：耗时分布+token分布合并为「请求画像」一页（一左一右），删掉与「按小时」重复的「全部」按钮。
+  // R2.94：routes 视图移除（帕累托并入用量汇总「负载图」）；accounts 两图默认全显、无切换按钮。
   requests:[{k:"insHourly",n:"按小时"},{k:"insProfile",n:"请求画像"}],
   accounts:[{k:"insBalance",n:"余额/消耗"},{k:"insCumulative",n:"累计消耗"}],
-  routes:[{k:"insPareto",n:"负载帕累托"}],
 };
 function insIsNarrow(){ return window.innerWidth<=720; }
 function insDefaultView(scope){
+  if(scope==="accounts") return "all";   // R2.94：账号区两图默认全显，无切换按钮
   const vs=INS_VIEWS[scope]||[];
   return insIsNarrow()&&vs.length?vs[0].k:"all";
 }
 function insViewInit(scope){
+  // R2.94：账号区两图默认全显、无切换按钮，强制 all（含会话残留旧值 insBalance/insCumulative 也要纠正）。
+  if(scope==="accounts"){ INS.ui.viewFor.accounts="all"; return; }
   // null=用户还没选过：按屏宽定默认（桌面全部、手机第一张）；非 null 保留用户选择。
   const cur=INS.ui.viewFor[scope];
   // R2.93：视图精简后（requests 去掉 insLatency/insToken/全部），旧会话里残留的
@@ -6657,7 +6685,7 @@ const INS_CHART_KEY={insHourly:"requests:hourly",insLatency:"requests:latency",i
 const INS_CHART_KEY_MULTI={insProfile:["requests:latency","requests:token"]};
 const INS_RENDER={insHourly:()=>insHourly(),insLatency:()=>insLatency(),insToken:()=>insToken(),
   insProfile:()=>{insLatency();insToken();},
-  insBalance:()=>insBalance(),insCumulative:()=>insCumulative(),insPareto:()=>insPareto()};
+  insBalance:()=>insBalance(),insCumulative:()=>insCumulative(),insPareto:()=>drawLoadPareto()};
 function insResizeView(k){
   const keys=INS_CHART_KEY_MULTI[k]||[INS_CHART_KEY[k]];
   keys.forEach(kk=>{const c=INS.charts[kk]; if(c) try{c.resize();}catch(e){}});
@@ -6841,8 +6869,8 @@ function renderInsightScope(scope){
   const d=INS.dataByScope[scope]; if(!d) return;
   INS.data=d;  // 渲染函数统一读 INS.data；每次按 scope 对齐，避免单例串味
   if(scope==="requests"){ insHourly(); insLatency(); insToken(); }
-  else if(scope==="accounts"){ insBalance(); insCumulative(); }
-  else if(scope==="routes"){ insPareto(); }
+  else if(scope==="accounts"){ insBalance(); insCumulative(); drawLoadPareto(); }
+  // R2.94：帕累托已移入用量汇总「负载图」视图，routes scope 不再渲染。
   // R2.88：实例刚建好，按当前视图再应用一次显隐 + resize（隐藏的不 resize，避免 0 宽）。
   insApplyView(scope);
 }
@@ -7095,34 +7123,23 @@ function insCumulative(){
 }
 
 /* ---------- ⑥ 账号负载帕累托图 ---------- */
-function insPareto(){
-  const box=document.getElementById("insPareto"); if(!box||!INS.data) return;
-  const d=INS.data, th=swTheme();
-  const p=d.pareto||{};
-  const desc=box.querySelector("#insParetoDesc");
-  if(desc) desc.textContent="怎么读：蓝柱＝各账号请求数（左轴，从高到低）；橙线＝排到该账号为止的累计占比（右轴）；虚线＝80% 参考线，折线越过虚线说明前面几个账号已扛 80% 流量。";
-  const legend=insLegend([
-    {c:"#378ADD",t:"各账号请求数（左轴）"},
-    {c:"#BA7517",line:1,t:"累计占比（右轴，0–100%）"},
-    {c:"#A32D2D",line:1,t:"80% 参考线"},
-  ]);
-  const lg=box.querySelector("#insParetoLegend"); if(lg) lg.innerHTML=legend;
-  const chartBox=box.querySelector("#insParetoChart");
-  if(!(p.accounts||[]).length){ insClear("routes","pareto",chartBox); return; }
-  const c=insChart("routes","pareto",chartBox,th);
-  c.setOption({
+/* ---------- R2.94 ⑥ 账号负载帕累托：从用量汇总「负载图」视图渲染 ----------
+   数据源 = /insights.pareto_by_mode[all|low|high]（后端已按 public_model 分档）。
+   容器挂在用量汇总卡片 #uh-__all__ 内；patchDOM 节点重建时按 getDom() 检测重建实例。 */
+function paretoOption(p,th){
+  return {
     backgroundColor:"transparent",
     grid:{left:8,right:44,top:16,bottom:48,containLabel:true},
     tooltip:{trigger:"axis",axisPointer:{type:"shadow"},
-      formatter:p=>{const arr=Array.isArray(p)?p:[p];
+      formatter:arg=>{const arr=Array.isArray(arg)?arg:[arg];
         const name=arr[0].axisValue;
         const bar=arr.find(x=>x.seriesType==="bar");
         const line=arr.find(x=>x.seriesName==="累计占比");
         return esc(name)+"<br>"+(bar?("请求数 "+bar.value+" 次"):"")+
           (line?("<br>累计占比 "+line.value+"%"):"");}},
     legend:{show:false},
-    xAxis:{type:"category",data:p.accounts,axisLine:{lineStyle:{color:th.grid}},
-      axisLabel:{color:th.sub,fontSize:10,rotate:(p.accounts.length>6?30:0),hideOverlap:true}},
+    xAxis:{type:"category",data:p.accounts||[],axisLine:{lineStyle:{color:th.grid}},
+      axisLabel:{color:th.sub,fontSize:10,rotate:((p.accounts||[]).length>6?30:0),hideOverlap:true}},
     yAxis:[
       {type:"value",name:"请求数（次）",nameTextStyle:{color:th.sub,fontSize:11},
         axisLine:{lineStyle:{color:th.grid}},splitLine:{lineStyle:{color:th.grid}},
@@ -7132,15 +7149,52 @@ function insPareto(){
         axisLabel:{color:th.sub,fontSize:10,formatter:"{value}%"}},
     ],
     series:[
-      {name:"请求数",type:"bar",data:p.n,barMaxWidth:34,itemStyle:{color:"#378ADD"}},
-      {name:"累计占比",type:"line",yAxisIndex:1,data:p.cum_pct,smooth:false,
+      {name:"请求数",type:"bar",data:p.n||[],barMaxWidth:34,itemStyle:{color:"#378ADD"}},
+      {name:"累计占比",type:"line",yAxisIndex:1,data:p.cum_pct||[],smooth:false,
         symbol:"circle",symbolSize:6,lineStyle:{color:"#BA7517",width:2},
         itemStyle:{color:"#BA7517"},
         markLine:{silent:true,symbol:"none",label:{formatter:"80%",color:"#A32D2D",fontSize:11},
           lineStyle:{color:"#A32D2D",type:"dashed",width:1.5},
           data:[{yAxis:80}]}},
     ],
-  },true);
+  };
+}
+function drawLoadPareto(){
+  const label="__all__";
+  if((US.metric.get(label)||"requests")!=="load") return;
+  const host=document.getElementById("uh-"+sid(label)); if(!host) return;
+  const chartBox=host.querySelector("#loadParetoChart"); if(!chartBox) return;
+  const th=swTheme(), mode=US.mode.get(label)||"all";
+  const modeName=mode==="all"?"全部":(mode==="low"?"low":"high");
+  const descBox=host.querySelector("#loadParetoDesc");
+  if(descBox) descBox.textContent="怎么读：蓝柱＝各账号请求数（左轴，从高到低）；橙线＝排到该账号为止的累计占比（右轴）；虚线＝80% 参考线，折线越过虚线说明前面几个账号已扛 80% 流量。当前＝"+modeName+"档负载。";
+  const lg=host.querySelector("#loadParetoLegend");
+  if(lg) lg.innerHTML=insLegend([
+    {c:"#378ADD",t:"各账号请求数（左轴）"},
+    {c:"#BA7517",line:1,t:"累计占比（右轴，0–100%）"},
+    {c:"#A32D2D",line:1,t:"80% 参考线"},
+  ]);
+  const d=INS.dataByScope.accounts;
+  const p=(d&&d.pareto_by_mode&&d.pareto_by_mode[mode])||{accounts:[],n:[],cum_pct:[]};
+  if(!(p.accounts||[]).length){ insClear("load","pareto",chartBox); return; }
+  // patchDOM 重建节点后旧实例仍绑旧 DOM → 检测并重建。
+  let c=INS.charts["load:pareto"];
+  // 两种必须重建的情况：①容器被 renderXxx/patchDOM 换节点；②insClear 空态清空过 canvas
+  // （实例还在但 DOM 里已无 canvas，复用会画出空白）。
+  if(c && (c.getDom()!==chartBox || !chartBox.querySelector("canvas"))){
+    try{c.dispose();}catch(e){} delete INS.charts["load:pareto"]; c=null;
+  }
+  if(!c){
+    c=echarts.init(chartBox,th.dark?"dark":null); INS.charts["load:pareto"]=c;
+    // R2.94：负载图容器在 #uh-__all__ 内，每 5 秒 repaintHours 会 patchDOM 这里。
+    // ECharts 把 canvas 注入 chartBox 内部，而 _pskip 只认 el._echarts_instance_（本版
+    // ECharts 未设该 property），否则 patchDOM 会把注入的 canvas 当多余节点删掉 → 图空白。
+    // 显式打 __patched_skip__ 让 _pskip 跳过本容器，局部修复、不动全局 patch 逻辑。
+    chartBox.__patched_skip__=true;
+  }
+  // 不用 notMerge：容器经 patchDOM 原地更新，notMerge 会 dispose 内部组件触发
+  // removeChild(null)；merge 模式只更新 data/轴，账号数变化也能正确同步。
+  c.setOption(paretoOption(p,th));
 }
 
 /* ---------- 容器 HTML 片段（由各 renderXxx 插入） ---------- */
@@ -7177,11 +7231,8 @@ function insRequestsHTML(){
     +'</div>';
 }
 function insAccountsHTML(){
-  // R2.91：放到「账号」group 顶部（列表上方）；切换条紧跟 ghead，图网格与下方列表留间距。
-  return '<div class="insight-switch" id="insSwitch_accounts">'
-    +INS_VIEWS.accounts.map(v=>'<button type="button" data-insview="'+v.k+'">'+v.n+'</button>').join("")
-    +'<button type="button" data-insview="all">全部</button>'
-    +'</div><div class="insight-grid" style="margin-bottom:12px">'
+  // R2.94：账号区做成整体卡片——顶部两图默认全显（无切换按钮），下方账号列表同卡。
+  return '<div class="insight-grid" style="margin-bottom:12px">'
     +'<div class="insight-card" id="insBalance">'
       +'<div class="insight-title">账号余额/消耗</div>'
       +'<div class="insight-desc" id="insBalanceDesc"></div>'
@@ -7200,15 +7251,6 @@ function insAccountsHTML(){
       +'</div></div><div id="insCumulativeLegend"></div>'
       +'<div class="insight-chart" id="insCumulativeChart"></div></div>'
     +'</div>';
-}
-function insRoutesHTML(){
-  return '<div class="group"><div class="ghead">网关执行分析 · 负载</div>'
-    +'<div class="insight-card full" id="insPareto">'
-      +'<div class="insight-title">账号负载帕累托图</div>'
-      +'<div class="insight-desc" id="insParetoDesc"></div>'
-      +'<div id="insParetoLegend"></div>'
-      +'<div class="insight-chart tall" id="insParetoChart"></div>'
-    +'</div></div>';
 }
 /* 交互绑定：一次绑定，切 tab 重绘 DOM 后重新查询绑定（每次 renderXxx 调一次）。 */
 function bindInsights(scope){

@@ -196,7 +196,8 @@ def card_html(
     (chip, name, badge, badge_fg, badge_bg, metrics, bars)，其中 bars 是
     [(label, percent, fill_color, track_color, value_text), ...]。百分比只表达
     调用方定义的口径（如免费池是否可用），具体含义必须由文案说明，绝不假装有
-    「剩余额度百分比」这种上游没给的数据。
+    「剩余额度百分比」这种上游没给的数据。第 8 位 `style_hint="section"` 表示分组
+    标题行，只渲染一行小标题，不渲染 chip / 徽章 / 条形。
     """
     if rows_style == "table":
         # R2.23：签到日报式富行——每个账号一块：上行 chip+名字+右侧徽章，
@@ -244,6 +245,13 @@ def card_html(
         # 所以失效项即使 percent=0 也能一眼看成红色，不会被误读成「没数据」。
         detail = ""
         for row in rows:
+            if len(row) > 7 and row[7] == "section":
+                detail += (
+                    '<div style="padding:14px 0 6px;border-bottom:1px solid #f3f4f6;">'
+                    f'<span style="font-size:12px;font-weight:600;color:#6b7280;">'
+                    f'{_esc(str(row[1]))}</span></div>'
+                )
+                continue
             chip, name, badge_txt, b_fg, b_bg, metrics = row[:6]
             bars = row[6] if len(row) > 6 and isinstance(row[6], (list, tuple)) else []
             chip_bg, chip_fg = ((("#E6F1FB", "#185FA5") if chip == "WorkBuddy"

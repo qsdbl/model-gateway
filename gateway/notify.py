@@ -172,7 +172,7 @@ def _free_pool_overview(*, trigger_account: str, trigger_model: str,
         if is_free_cd or is_account_cd:
             cd_by_label.setdefault(str(c.get("account_label") or ""), []).append(c)
 
-    built: list[tuple[str, tuple, int]] = []
+    built: list[tuple[str, tuple, str, float, bool]] = []
     ok_count = 0
     for label in labels:
         row_db = db_by_label.get(label) or {}
@@ -233,13 +233,14 @@ def _free_pool_overview(*, trigger_account: str, trigger_model: str,
 
         if available is not None:
             try:
-                points = f"{source} {float(available):.2f} 积分"
+                points_sort = float(available)
+                points = f"{source} {points_sort:.2f} 积分"
                 if total:
                     points += f"/{float(total):.0f}"
             except (TypeError, ValueError):
-                points = "积分未知"
+                points_sort, points = -1.0, "积分未知"
         else:
-            points = "积分未知"
+            points_sort, points = -1.0, "积分未知"
 
         metrics_parts = []
         if detail:
@@ -249,8 +250,6 @@ def _free_pool_overview(*, trigger_account: str, trigger_model: str,
         if reset_text:
             metrics_parts.append(f"{reset_text} 重置")
         metrics_parts.append(points)
-        if label == trigger_account:
-            metrics_parts.append("本次触发")
         metrics = " ｜ ".join(metrics_parts)
 
         bars = [("免费池", pct, fill, track, detail or status)]
@@ -262,12 +261,30 @@ def _free_pool_overview(*, trigger_account: str, trigger_model: str,
                              f"{float(available):.0f}/{float(total):.0f}"))
             except (TypeError, ValueError, ZeroDivisionError):
                 pass
+        is_trigger = (label == trigger_account)
+        name_text = f"★ {display_label(label)}" if is_trigger else display_label(label)
+        badge_text = f"{status} · 本次触发" if is_trigger else status
         built.append((label, (
-            "WorkBuddy", display_label(label), status, fg, bg, metrics, bars),
-            {"失效": 0, "冷却中": 1, "正常": 2}.get(status, 3)))
+            "WorkBuddy", name_text, badge_text, fg, bg, metrics, bars),
+            status, points_sort, is_trigger))
 
-    built.sort(key=lambda x: (0 if x[0] == trigger_account else 1, x[2], x[0]))
-    return [row for _label, row, _order in built], ok_count, len(labels)
+    # 两组：上=已失效，下=未失效（含临时冷却）。组内按积分降序，未知积分排最后；
+    # 本次触发账号单独置顶，不参与积分排序——这是这封邮件的存在理由。
+    failed = [x for x in built if x[2] == "失效"]
+    trigger_rows = [x for x in failed if x[4]]
+    failed_rest = [x for x in failed if not x[4]]
+    failed_rest.sort(key=lambda x: (-x[3], x[0]))
+    others = [x for x in built if x[2] != "失效"]
+    others.sort(key=lambda x: (-x[3], x[0]))
+
+    def section(text: str) -> tuple:
+        return ("", text, "", "", "", "", [], "section")
+
+    rows = [section(f"已失效（{len(failed)}）")]
+    rows += [x[1] for x in trigger_rows + failed_rest]
+    rows.append(section(f"未失效 / 可用（{len(others)}）"))
+    rows += [x[1] for x in others]
+    return rows, ok_count, len(labels)
 
 
 def free_pool_exhausted() -> tuple[bool, str]:
@@ -499,8 +516,8 @@ def note_free_exhausted(*, account: str, model: str, platform: str | None = None
             f"免费额度用完 ｜ {reset_text + ' 重置' if reset_text else '重置时间未知'} ｜ 积分未知",
             [("免费池", 0, "#A32D2D", "#FEE2E2", "失效")],
         )]
-    invalid = sum(1 for r in overview if r[2] == "失效")
-    cooling = sum(1 for r in overview if r[2] == "冷却中")
+    invalid = sum(1 for r in overview if str(r[2]).startswith("失效"))
+    cooling = sum(1 for r in overview if str(r[2]) == "冷却中")
     pool_text = f"{ok_count}/{total_count} 可用" if total_count else "未知"
 
     subject = "[网关] 免费额度用完"
@@ -515,13 +532,16 @@ def note_free_exhausted(*, account: str, model: str, platform: str | None = None
         f"{reset_text + ' 重置' if reset_text else '重置时间未知'}",
         "",
     ]
-    text_lines += [f"{r[1]}：{r[2]} ｜ {r[5]}" for r in overview]
+    text_lines += [
+        f"{r[1]}：{r[2]} ｜ {r[5]}" for r in overview
+        if not (len(r) > 7 and r[7] == "section")
+    ]
     text = "\n".join(text_lines)
     footnote = (
         "颜色：绿=可用，红=免费额度失效/授权失效/停用，黄=冷却中；"
         "条形只表示当前状态，不表示剩余额度百分比。"
         "只列 WorkBuddy 官方免费池账号（Qoder 无官方免费模型）；积分为最近快照或账面值，"
-        "不同平台不合并。当天该账号只提醒一次，重置后自动恢复；与「开始消耗积分」提醒各自独立。"
+        "不同平台不合并。上面是已失效，下面是未失效（可用 / 冷却中）；本次触发账号置顶且不参与排序，其余按积分从大到小。当天该账号只提醒一次，重置后自动恢复；与「开始消耗积分」提醒各自独立。"
     )
     html = mailer.card_html(
         title="免费额度用完",

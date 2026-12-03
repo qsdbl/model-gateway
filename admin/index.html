@@ -708,6 +708,12 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
 /* R2.92：记录页统一视图切换条——7 按钮（调度3+分析4），加宽适配触摸与窄屏换行。 */
 .hseg.reqview{flex-wrap:wrap}
 .hseg.reqview button{padding:6px 13px;font-size:12px;line-height:16px}
+/* R2.95：手机端记录页统一按钮条吸顶——点「按小时/请求画像」下滑看长图后，
+   按钮条必须一直可达，否则没法切回「最近使用」"收起"。top 让开页面滚动位置。 */
+@media(max-width:720px){
+  #swSeg{position:sticky;top:0;z-index:5;background:var(--bg);
+    padding:6px 0;margin-bottom:6px;border-bottom:1px solid var(--separator)}
+}
 .hwarn{color:var(--warn,#BA7517)}
 /* 峰值标注：Apple HIG caption1 12/16；数值用强调色，不抢正文 */
 .hpeak{font-size:12px;line-height:16px;color:var(--label-2);margin-top:8px}
@@ -4886,6 +4892,15 @@ function reqShowArea(showIns){
   const ins=document.getElementById("insRequestsArea");
   if(swc) swc.style.display=showIns?"none":"";
   if(ins) ins.style.display=showIns?"":"none";
+  /* R2.95：内容区切换时同步清掉另一组按钮的高亮——否则「最近使用」和「按小时」
+     会同时亮，但内容区只有一个，看着像"没收起"。高亮的那一组必须跟当前内容区一致。 */
+  const seg=document.getElementById("swSeg");
+  if(seg){
+    seg.querySelectorAll("[data-insview]").forEach(b=>{
+      if(!showIns) b.setAttribute("aria-pressed","false");
+    });
+    if(showIns) seg.querySelectorAll("[data-swview]").forEach(b=>b.setAttribute("aria-pressed","false"));
+  }
 }
 
 /* R2.66：模型名统一走 display_name（hunyuan-chat → Hunyuan-Turbos）。
@@ -6723,9 +6738,12 @@ function box_switch_buttons(scope,cur){
   const host=scope==="requests"?document.getElementById("swSeg")
                               :document.getElementById("insSwitch_"+scope);
   if(!host) return;
+  // R2.95：记录页默认落在调度视图（REQ.active="sw"），此时分析按钮一律不高亮——
+  // 否则「最近使用」和「按小时」同时亮、内容却只有一个，看着像"没收起"。
+  const insActive=scope!=="requests" || (typeof REQ!=="undefined" && REQ.active==="ins");
   host.querySelectorAll("[data-insview]").forEach(b=>{
     const k=b.dataset.insview;
-    b.setAttribute("aria-pressed",String(k===(cur||"all")));
+    b.setAttribute("aria-pressed",String(insActive && k===(cur||"all")));
   });
 }
 const INS_SPANS=[{d:1,n:"近1天"},{d:7,n:"近7天"},{d:30,n:"近30天"}];

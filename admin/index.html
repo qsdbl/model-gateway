@@ -714,6 +714,19 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
   #swSeg{position:sticky;top:0;z-index:5;background:var(--bg);
     padding:6px 0;margin-bottom:6px;border-bottom:1px solid var(--separator)}
 }
+/* R2.96：手机端账号页「用量汇总」切换条滚动后够不着（祖先 .card overflow:hidden
+   会破坏内部 sticky，纯 sticky 滚过 507px 卡片后仍失效）。改用页面级 fixed 浮条：
+   脱离卡片 DOM，挂到 .wrap 外层，滚动到卡片离开视口时显示，点选映射到同一 US 状态。 */
+#uhStickyBar{display:none}
+@media(max-width:720px){
+  #uhStickyBar{position:fixed;left:8px;right:8px;top:6px;z-index:40;
+    display:none;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+    padding:8px 10px;background:var(--surface);border:1px solid var(--separator);
+    border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.18)}
+  #uhStickyBar.show{display:flex}
+  #uhStickyBar .hctl{margin-top:0}
+  #uhStickyBar .hseg button{height:28px;font-size:12px;line-height:16px;padding:0 10px}
+}
 .hwarn{color:var(--warn,#BA7517)}
 /* 峰值标注：Apple HIG caption1 12/16；数值用强调色，不抢正文 */
 .hpeak{font-size:12px;line-height:16px;color:var(--label-2);margin-top:8px}
@@ -1196,6 +1209,9 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
 
   <div id="body"><div class="empty"><span class="spin"></span> 加载中…</div></div>
   </div>
+<!-- R2.96：账号页用量汇总切换条吸顶浮条。脱离卡片 DOM，滚动到卡片离开视口时显示，
+     点选映射到同一 US.metric/US.mode 并同步主条高亮，保证手机端随时能切回请求数。 -->
+<div id="uhStickyBar" aria-label="用量汇总快捷切换"></div>
 <div class="toast" id="toast"></div>
 <div class="overlay" id="overlay"><div class="alert" id="alert"></div></div>
 <!-- 说明弹窗独立层：从别的弹窗里点问号时不复用 #alert，避免清空外层表单 -->
@@ -3262,6 +3278,54 @@ function bindUsage(host,label,day){
   };
 }
 
+/* ===== R2.96：手机端账号页「用量汇总」切换条吸顶浮条 =====
+   根因：账号页滚动到底后，用量汇总的 .hctl（请求数/积分/Token/负载图 + 全部/low/high）
+   top=-1640 完全够不着，点「负载图」后切不回「请求数」。其祖先 .card 有 overflow:hidden，
+   纯 sticky 滚过卡片仍失效。方案：页面级 fixed 浮条脱离卡片 DOM，滚动到卡片离开视口时
+   显示；点选映射到同一 US 状态并同步主条高亮；实时刷新 patchDOM 重建主条后浮条不受影响。 */
+const UH={bound:false, shown:false, lastSig:""};
+function uhState(){
+  return {metric:US.metric.get("__all__")||"requests", mode:US.mode.get("__all__")||"all"};
+}
+function uhStickyHTML(){
+  const st=uhState();
+  const metricList=METRICS.concat([{k:"load",n:"负载图"}]);
+  return `<div class="hctl">`
+    +`<div class="hseg">${metricList.map(m=>`<button type="button" data-uhm="${m.k}" aria-pressed="${st.metric===m.k}">${m.n}</button>`).join("")}</div>`
+    +`<div class="hseg">${MODES.map(([k,n])=>`<button type="button" data-uhmode="${k}" aria-pressed="${st.mode===k}" title="负载图模式下切换 all/low/high 负载">${n}</button>`).join("")}</div>`
+    +`</div>`;
+}
+function uhSyncBar(){
+  const bar=document.getElementById("uhStickyBar"); if(!bar) return;
+  const sig=uhState().metric+"|"+uhState().mode;
+  if(sig!==UH.lastSig || !bar.querySelector("[data-uhm]")){
+    bar.innerHTML=uhStickyHTML(); UH.lastSig=sig;
+  }
+}
+function uhBind(){
+  if(UH.bound) return;
+  const bar=document.getElementById("uhStickyBar"); if(!bar) return;
+  UH.bound=true;
+  bar.addEventListener("click",e=>{
+    const m=e.target.closest("[data-uhm]");
+    if(m){ US.metric.set("__all__",m.dataset.uhm); paintHours("__all__"); uhSyncBar(); return; }
+    const mo=e.target.closest("[data-uhmode]");
+    if(mo){ US.mode.set("__all__",mo.dataset.uhmode); paintHours("__all__"); uhSyncBar(); return; }
+  });
+  window.addEventListener("scroll",uhOnScroll,{passive:true});
+  window.addEventListener("resize",uhOnScroll,{passive:true});
+}
+function uhOnScroll(){
+  if(window.innerWidth>720 || LIVE.tab!=="accounts"){ uhHide(); return; }
+  const host=document.getElementById("uh-"+sid("__all__"));
+  if(!host){ uhHide(); return; }
+  const r=host.getBoundingClientRect();
+  // 卡片顶部滚出视口上方（切换条随之离开）→ 显示浮条；回到顶部则隐藏
+  if(r.top < -20){ uhSyncBar(); uhShow(); } else { uhHide(); }
+}
+function uhShow(){ const b=document.getElementById("uhStickyBar"); if(b) b.classList.add("show"); UH.shown=true; }
+function uhHide(){ const b=document.getElementById("uhStickyBar"); if(b) b.classList.remove("show"); UH.shown=false; }
+
 /* P41：内部唯一键带平台前缀（qoder:153****3644），显示时去掉——
    左侧平台标签已经能区分，页面上再带前缀反而看不懂。 */
 /* 显示名映射：底层 label（凭据文件名/DB 唯一键/快照 key）保持不变，
@@ -3678,6 +3742,8 @@ function renderAccounts(d){
   paintFreeBadges();
   // R2.87：网关执行分析（进入账号 tab 才请求 /insights）
   bindInsights("accounts"); loadInsights("accounts");
+  // R2.96：绑定并刷新用量汇总吸顶浮条（仅手机端、滚动到卡片离开视口时显示）
+  uhBind(); uhOnScroll();
 }
 
 function bindAccountActions(){
@@ -6631,6 +6697,8 @@ function bindTest(){
 /* ==================== 导航 ==================== */
 function selectTab(p){
   LIVE.tab=p;
+  // R2.96：离开账号 tab 时隐藏用量汇总吸顶浮条（它只在账号页有意义）
+  if(p!=="accounts") uhHide();
   document.querySelectorAll(".seg button").forEach(x=>x.setAttribute("aria-selected",String(x.dataset.p===p)));
   history.replaceState(null,"",location.pathname+"?"+new URLSearchParams({...Object.fromEntries(QS),tab:p}));
   load(p);

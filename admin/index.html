@@ -3065,6 +3065,10 @@ async function paintHours(label){
   if(!now) return;
   patchDOM(now,hoursHTML(label,d));
   bindUsage(now,label,day);
+  /* R2.97：切走「负载图」后旧帕累托残留——drawLoadPareto 给容器打了
+     __patched_skip__，patchDOM 按位置 diff 会跳过该节点，新 HTML 虽已无负载图容器，
+     旧容器 + ECharts canvas 仍留在 DOM（两张图叠一起）。切走时显式清理。 */
+  clearLoadPareto(now);
   if((US.metric.get(label)||"requests")==="load") drawLoadPareto();
 }
 
@@ -3111,7 +3115,27 @@ function repaintHours(label){
   patchDOM(host,hoursHTML(label,d));
   const st2=host.querySelector(".scroll-list"); if(st2) st2.scrollTop=top;
   bindUsage(host,label,day);
+  /* R2.97：实时刷新路径同样要在切走负载图时清理残留（见 paintHours 注释）。 */
+  clearLoadPareto(host);
   if((US.metric.get(label)||"requests")==="load") drawLoadPareto();
+}
+
+/* R2.97：切走「负载图」时清理残留的帕累托容器 + ECharts 实例。
+   仅在 metric!==load 时动手；load 视图下容器要保留（drawLoadPareto 复用它），不碰。
+   __patched_skip__ 让 patchDOM 无法自行删除该节点，故需显式 remove。 */
+function clearLoadPareto(host){
+  if((US.metric.get("__all__")||"requests")==="load") return;
+  const box=host.querySelector("#loadParetoChart");
+  if(box){
+    const c=INS.charts["load:pareto"];
+    if(c){ try{c.dispose();}catch(e){} delete INS.charts["load:pareto"]; }
+    // 移除负载图三件套：图容器 + 说明 + 图例（它们是 load 视图独有的兄弟节点）
+    [box, host.querySelector("#loadParetoDesc"), host.querySelector("#loadParetoLegend")]
+      .forEach(n=>{ if(n && n.parentNode) n.parentNode.removeChild(n); });
+  }else if(INS.charts["load:pareto"]){
+    // 容器已被 patchDOM 换掉但实例仍在：只 dispose，防内存泄漏
+    try{INS.charts["load:pareto"].dispose();}catch(e){} delete INS.charts["load:pareto"];
+  }
 }
 
 /* R2.65：模型分布行点击 → 弹窗显示该模型按账号 / 按小时的消耗分布。

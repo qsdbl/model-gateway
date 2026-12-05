@@ -589,8 +589,10 @@ code{font-family:inherit}
    触控区：抽屉内按钮右对齐成行、彼此留 8px 间距，避免误触；min-height 40px 仍接近
      Apple HIG 44pt 最小可点尺寸（https://developer.apple.com/design/human-interface-guidelines/buttons），
      配合 8px gap 实际可点区足够。 */
-.detail .btn.mini{display:inline-flex;width:auto;min-height:40px;padding:0 16px;
+.detail .btn.mini{display:inline-flex;align-items:center;justify-content:center;width:auto;min-height:40px;padding:0 16px;
   font-size:14px;line-height:20px;border-radius:8px;vertical-align:middle}
+/* R2.95b：inline-flex 默认 align-items:stretch（normal），文字匿名 item 顶在容器上沿，
+   实测上留白 1px / 下留白 22px 明显错位；显式居中后上下各 ~11px。 */
 /* 深色模式对比度修正（WCAG AA ≥4.5:1 实测核算）：
    --accent:#4DA3FF 底 + 白字只有 2.63:1 → 改黑字 8.0:1；
    --err:#FF453A 字在 --fill:#3A3A3C 底只有 3.33:1 → 提亮到 #FF8A80 得 4.97:1。

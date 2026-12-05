@@ -119,37 +119,26 @@ def _fmt_reset_at(ts: float | None) -> str:
 
 
 def _free_pool_overview(*, trigger_account: str, trigger_model: str,
-                        reset_at: float | None) -> tuple[list[tuple], int, int]:
-    """DB 口径的免费池现状，只列 WorkBuddy 官方免费池账号。
+                        reset_at: float | None,
+                        health: dict | None = None) -> tuple[list[tuple], int, int]:
+    """免费池现状：只列**真正有官方免费模型的账号**，与页面同源。
 
-    只读本地 SQLite，不在这条旁路提醒里打上游：发信发生在 cooldown 写入时，
-    不能为了「顺便展示积分」把请求路径拖慢。口径：
-    - 失效：后台停用 / 凭据失效 / 429 code 6004（红色）；
-    - 冷却中：其他临时冷却（琥珀色，不算失效也不算可用）；
-    - 正常：无生效冷却（绿色）。
-    积分取最近 quota 快照；快照明确查不到时才回退账号表账面值，并标注来源。
+    R2.92：旧版把 `daily_report._accounts()` 的全部 WorkBuddy 账号当清单
+    （线上 8 个 → 邮件写「7/8 可用」），但页面 `forecast._pool_health()`
+    只算「真免费模型 × 可用账号」（2/3）——两边都叫「免费池」，分母却
+    从 3 变 8，用户当然觉得邮件不准。现在：
+    - 账号清单 = 当前可用免费账号（health.free_accounts）∪ 免费模型冷却中的
+      账号 ∪ 触发账号；不含免费模型的账号（如 401 失效老号）不再混进来。
+    - 返回的 ok/total 直接用 health 的 free_pairs/free_capacity，与页面一致。
+
+    health 由调用方取一次传进来（避免本函数重复拉调度池）；取不到时降级到
+    「只有触发账号」，绝不退回「全部账号」那种错口径。
     """
-    try:
-        from . import daily_report
-        pairs = daily_report._accounts()
-    except Exception:
-        pairs = []
     try:
         db_rows = store.list_accounts()
     except Exception:
         db_rows = []
     db_by_label = {str(r.get("label") or ""): r for r in db_rows}
-
-    labels: list[str] = []
-    for platform, label, _path in pairs:
-        if str(platform).lower() == "workbuddy" and label not in labels:
-            labels.append(label)
-    if not labels:
-        for label, row in db_by_label.items():
-            if str(row.get("platform") or "").lower() == "workbuddy":
-                labels.append(label)
-    if trigger_account and trigger_account not in labels:
-        labels.insert(0, trigger_account)
 
     try:
         from .freepool import official_free_names
@@ -163,6 +152,18 @@ def _free_pool_overview(*, trigger_account: str, trigger_model: str,
         cooldowns = store.list_cooldowns()
     except Exception:
         cooldowns = []
+
+    # 真免费账号（当前可用）+ 免费模型冷却中的账号 = 免费池实际涉及的账号。
+    # 401 失效但不在免费池的账号不在此列——这正是「只列真有免费模型的账号」。
+    h = health if isinstance(health, dict) else {}
+    labels: list[str] = list(h.get("free_accounts") or {})
+    for c in cooldowns:
+        if c.get("model_name") in free_names:
+            lbl = str(c.get("account_label") or "")
+            if lbl and lbl not in labels:
+                labels.append(lbl)
+    if trigger_account and trigger_account not in labels:
+        labels.insert(0, trigger_account)
     cd_by_label: dict[str, list[dict]] = {}
     for c in cooldowns:
         c_reason = str(c.get("reason") or "")
@@ -284,6 +285,10 @@ def _free_pool_overview(*, trigger_account: str, trigger_model: str,
     rows += [x[1] for x in trigger_rows + failed_rest]
     rows.append(section(f"未失效 / 可用（{len(others)}）"))
     rows += [x[1] for x in others]
+    # R2.92：免费池 X/Y 与页面同源——优先取 health 的 free_pairs/free_capacity；
+    # 取不到才退回清单内计数（老口径，仅作降级）。绝不再拿「全部 WB 账号」当分母。
+    if h.get("free_pairs") is not None and h.get("free_capacity"):
+        return rows, int(h["free_pairs"]), int(h["free_capacity"])
     return rows, ok_count, len(labels)
 
 
@@ -506,21 +511,29 @@ def note_free_exhausted(*, account: str, model: str, platform: str | None = None
     else:
         why_short = raw_why[:80] + ("…" if len(raw_why) > 80 else "")
 
+    # R2.92：取一次免费池健康度，邮件数字与页面同源（2/3 对 2/3）。
+    try:
+        from .forecast import _pool_health
+        health = _pool_health()
+    except Exception:
+        health = {}
     overview, ok_count, total_count = _free_pool_overview(
-        trigger_account=account, trigger_model=model, reset_at=reset_at)
+        trigger_account=account, trigger_model=model, reset_at=reset_at,
+        health=health)
     if not overview:
         # 取数失败也不能丢掉本次触发账号：至少要告诉用户是谁、何时恢复。
         overview = [(
             (platform or "WorkBuddy"), account_disp, "失效",
             "#A32D2D", "#FEE2E2",
-            f"免费额度用完 ｜ {reset_text + ' 重置' if reset_text else '重置时间未知'} ｜ 积分未知",
+            f"时段额度用完 ｜ {reset_text + ' 重置' if reset_text else '重置时间未知'} ｜ 积分未知",
             [("免费池", 0, "#A32D2D", "#FEE2E2", "失效")],
         )]
     invalid = sum(1 for r in overview if str(r[2]).startswith("失效"))
     cooling = sum(1 for r in overview if str(r[2]) == "冷却中")
     pool_text = f"{ok_count}/{total_count} 可用" if total_count else "未知"
 
-    subject = "[网关] 免费额度用完"
+    # R2.92：标题带账号名，明确是「某账号」额度用完，不是整池耗尽。
+    subject = f"[网关] {account_disp} 免费额度用完"
     intro = (
         f"{account_disp} 的免费模型触发 429（6004）时段额度限制，已暂时退出免费池；"
         "网关会自动用其他可用账号或付费模型继续。"
@@ -540,11 +553,15 @@ def note_free_exhausted(*, account: str, model: str, platform: str | None = None
     footnote = (
         "颜色：绿=可用，红=免费额度失效/授权失效/停用，黄=冷却中；"
         "条形只表示当前状态，不表示剩余额度百分比。"
-        "只列 WorkBuddy 官方免费池账号（Qoder 无官方免费模型）；积分为最近快照或账面值，"
-        "不同平台不合并。上面是已失效，下面是未失效（可用 / 冷却中）；本次触发账号置顶且不参与排序，其余按积分从大到小。当天该账号只提醒一次，重置后自动恢复；与「开始消耗积分」提醒各自独立。"
+        "本邮件只列真正提供官方免费模型的账号（与网关页面「免费池」同源，"
+        "Qoder 无官方免费模型不纳入）；积分为最近快照或账面值，不同平台不合并。"
+        "这里说的是「这个账号」的时段额度用完，不是整个免费池耗尽——其余账号仍可继续。"
+        "上面是已失效，下面是未失效（可用 / 冷却中）；本次触发账号置顶且不参与排序，"
+        "其余按积分从大到小。当天该账号只提醒一次，重置后自动恢复；"
+        "与「开始消耗积分」提醒各自独立。"
     )
     html = mailer.card_html(
-        title="免费额度用完",
+        title=f"{account_disp} 免费额度用完",
         subtitle=f"{date.today().isoformat()} · 免费池 {pool_text} · "
                  f"{reset_text + ' 重置' if reset_text else '重置时间未知'}",
         badge=f"{invalid} 个失效" if invalid else "额度提醒",

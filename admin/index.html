@@ -579,6 +579,26 @@ code{font-family:inherit}
 /* 次要按钮：描边样式，用于「发登录链接」这类不比主操作重要的动作；
    a.btn 也走这里，所以补上和按钮一致的居中与去下划线 */
 .btn.sec{background:transparent;color:var(--accent);border:1px solid var(--accent);margin-top:10px}
+/* R2.95：账号展开区里的次要操作按钮（授权/检查/锁定/剔除）不该通栏占满。
+   规范依据：Material Design 3 — Buttons/guidelines
+     https://m3.material.io/components/buttons/guidelines
+     “A button's width dynamically adjusts to the label text”——按钮宽度随文字自适应，
+     不要固定拉满（原 .btn width:100% 是给弹窗主操作用的，套到展开区次要动作就太长）。
+   取值：高度 40px（M3 default button 40dp，https://m3.material.io/components/buttons/overview）、
+     水平内边距 16dp（M3 small button padding，同上）、圆角沿用 .btn 的 12px（M3 full）。
+   触控区：抽屉内按钮右对齐成行、彼此留 8px 间距，避免误触；min-height 40px 仍接近
+     Apple HIG 44pt 最小可点尺寸（https://developer.apple.com/design/human-interface-guidelines/buttons），
+     配合 8px gap 实际可点区足够。 */
+.detail .btn.mini{display:inline-flex;width:auto;min-height:40px;padding:0 16px;
+  font-size:14px;line-height:20px;border-radius:8px;vertical-align:middle}
+/* 深色模式对比度修正（WCAG AA ≥4.5:1 实测核算）：
+   --accent:#4DA3FF 底 + 白字只有 2.63:1 → 改黑字 8.0:1；
+   --err:#FF453A 字在 --fill:#3A3A3C 底只有 3.33:1 → 提亮到 #FF8A80 得 4.97:1。
+   只作用于展开区 mini 按钮，不改全局主题变量。 */
+:root[data-theme="dark"] .detail .btn.mini:not(.secondary){color:#000000}
+:root[data-theme="dark"] .detail .btn.mini.danger{color:#FF8A80}
+.btnrow{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.btnrow .btn{margin-top:0}
 a.btn{display:flex;align-items:center;justify-content:center;text-decoration:none}
 .loader{display:inline-flex;align-items:center;gap:8px;color:var(--label-3);font-size:13px}
 
@@ -3655,10 +3675,10 @@ function accountRow(x){
       <div class="kv"><span>账号</span><b>${esc(q.username||"—")}</b></div>
       ${q.reason?`<div class="kv"><span>说明</span><b>${esc(q.reason)}</b></div>`:""}
       <div class="kv"><span>登录态</span><b>${esc(q.auth_state||"—")}</b></div>
-      <button type="button" class="btn ${q.authorized?"secondary":""}" data-qauth="${esc(x.label)}"
-        style="margin-top:10px">${q.authorized?"重新授权":"授权"}</button>
-      <button type="button" class="btn secondary" data-qcheck="${esc(x.label)}"
-        style="margin-top:8px">检查授权并刷新余额</button>` : "";
+      <div class="btnrow">
+        <button type="button" class="btn mini ${q.authorized?"secondary":""}" data-qauth="${esc(x.label)}">${q.authorized?"重新授权":"授权"}</button>
+        <button type="button" class="btn mini secondary" data-qcheck="${esc(x.label)}">检查授权并刷新余额</button>
+      </div>` : "";
   const detail=`
     <div class="detail">
       <div class="sub2" style="margin-top:0">今日消耗</div>
@@ -3678,8 +3698,10 @@ function accountRow(x){
       <div class="sub2">凭据</div>
       <div class="kv"><span>有效期</span><b>${esc(daysLeftText((x.credential||{}).expires_at))}</b></div>
       <div class="kv"><span>文件</span><b>${esc(dispFile((x.credential||{}).file||"—"))}</b></div>
-      ${x.active?"":(x.inference===false?"":`<button class="btn secondary" data-switch="${esc(x.label)}" style="margin-top:10px">锁定此账号</button>`)}
-      <button class="btn secondary danger" data-remove="${esc(x.label)}" data-platform="${esc(x.platform||"workbuddy")}" style="margin-top:10px">从网关剔除此账号</button>
+      <div class="btnrow">
+        ${x.active?"":(x.inference===false?"":`<button class="btn mini secondary" data-switch="${esc(x.label)}">锁定此账号</button>`)}
+        <button class="btn mini secondary danger" data-remove="${esc(x.label)}" data-platform="${esc(x.platform||"workbuddy")}">从网关剔除此账号</button>
+      </div>
     </div>`;
   return `<div class="row tap${x.active?" active":""}" data-acc="${esc(x.label)}">
     <div class="rmain">

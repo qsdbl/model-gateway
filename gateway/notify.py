@@ -913,7 +913,12 @@ def _daily_cap_cfg() -> dict:
 
 
 def daily_cap_state() -> dict | None:
-    """超出每日上限时返回 {platform, used, limit}，未超返回 None。
+    """超出每日上限时返回拦截状态，未超返回 None。
+
+    R2.100：口径从「今天网关停摆」改为「今天不再花积分」——只拦付费候选，
+    免费模型照常用。作用域 scope：
+    - platform（默认）：WB / Qoder 各自累计，谁先到 limit 谁被拦；
+    - global：两平台合计达到 limit 才拦（返回 platform="global"）。
 
     取数失败一律返回 None：宁可不拦，也不能因为读库出错把整个网关拒了。
     """
@@ -924,28 +929,43 @@ def daily_cap_state() -> dict | None:
         # R2.63：用生效值（基础 + 当日临时加码），不是持久配置里的裸 limit——
         # 否则点 +200 加码后拦截仍按老值算，用户以为按钮没反应。
         from . import router as _router
-        limit = float(_router.daily_cap_effective(cfg).get("limit", 200))
+        eff = _router.daily_cap_effective(cfg)
+        limit = float(eff.get("limit", 200))
     except (TypeError, ValueError):
         return None
     if limit <= 0:
         return None
-    worst = None
+    scope = str(cfg.get("scope") or "platform")
+    if scope not in ("platform", "global"):
+        scope = "platform"
     try:
         by_platform = credit_overview()
     except Exception:
         return None          # 读库失败绝不拦请求
+    if scope == "global":
+        total = sum(float(v or 0) for v in by_platform.values())
+        if total >= limit:
+            return {"platform": "global", "used": total, "limit": limit, "scope": "global"}
+        return None
+    worst = None
     for plat, total in by_platform.items():
         if float(total or 0) >= limit and (worst is None or float(total) > worst["used"]):
-            worst = {"platform": str(plat), "used": float(total), "limit": limit}
+            worst = {"platform": str(plat), "used": float(total),
+                     "limit": limit, "scope": "platform"}
     return worst
 
 
 def cap_reach_message(state: dict) -> str:
-    """给客户端的拒绝文案（用户明确要求带上调整路径）。"""
-    disp = _PLAT_DISPLAY.get(str(state["platform"]).lower(), str(state["platform"]))
+    """给客户端的拒绝文案（只拦付费、免费仍可用 + 调整路径）。"""
+    scope = str(state.get("scope") or "platform")
+    if scope == "global":
+        target = f"全平台合计 {_fmt_credit(state['limit'])} 积分"
+    else:
+        disp = _PLAT_DISPLAY.get(str(state["platform"]).lower(), str(state["platform"]))
+        target = f"{disp} {_fmt_credit(state['limit'])} 积分"
     return (
-        f"已达到每日使用的积分上限（{disp} {_fmt_credit(state['limit'])} 积分）。"
-        "如需继续使用，请到管理后台「路由 · 策略 · 每日积分消耗上限」调整上限。"
+        f"已达到每日使用的积分上限（{target}），付费模型暂时不可用，免费模型仍可继续调用。"
+        "如需继续使用付费模型，请到管理后台「路由 · 策略 · 每日积分消耗上限」调整上限。"
     )
 
 
@@ -966,26 +986,30 @@ def notify_daily_cap_reached(state: dict, *, cta: str = "", link: str = "") -> b
     # R2.61：主题/正文走可编辑模板（安全 → 邮件 → 每日积分上限）
     from . import mailtpl
 
+    scope = str(state.get("scope") or "platform")
+    scope_text = ("两个平台合计" if scope == "global"
+                  else f"{_PLAT_DISPLAY.get(plat.lower(), plat)} 平台")
     subj, body = mailtpl.compose("daily_cap", {
         "date": today, "limit": _fmt_credit(limit), "used": _fmt_credit(used),
     })
     text = (
-        f"{today} 的累计消耗已达每日上限 {_fmt_credit(limit)} 积分，"
-        "网关开始拒绝新请求。\n\n"
+        f"{today} 的累计消耗已达每日上限 {_fmt_credit(limit)} 积分"
+        f"（{scope_text}口径）。付费模型暂时不可用，免费模型仍可继续调用。\n\n"
         + "".join(f"{_PLAT_DISPLAY.get(k.lower(), k)}：{_fmt_credit(v)} 积分\n"
                   for k, v in by_platform.items())
         + f"\n后台调整上限：{link}\n"
     )
     html = mailer.card_html(
         title="已达每日积分上限",
-        subtitle=f"{today} · 上限 {_fmt_credit(limit)} 积分",
-        badge="已停止受理",
+        subtitle=f"{today} · 上限 {_fmt_credit(limit)} 积分 · {scope_text}",
+        badge="付费已暂停",
         rows=rows,
         rows_style="table",
         cta=cta or "调整上限",
         link=link,
-        intro=body,
-        footnote="",
+        intro=("已达到每日上限，付费模型暂时不可用；免费模型不受影响，仍可继续调用。"
+               f"（{scope_text}口径）"),
+        footnote="免费模型不消耗积分，超限后照常可用；调高上限或次日重置后付费恢复。",
         section_title="今日消耗",
         grad="#7A1F2B,#9F2839",
         button_color="#9F2839",

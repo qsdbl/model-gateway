@@ -477,6 +477,12 @@ code{font-family:inherit}
 /* 弹窗里的档位选择：5 个预设 + 自定义放不下时整组换行 */
 .segsm.wrap-seg{display:flex;flex-wrap:wrap;width:100%}
 .segsm.wrap-seg button{flex:1 1 auto;min-width:52px;text-align:center;padding:7px 10px}
+/* R2.100：每日上限「生效范围」两段选择，主标题 + 副标题两行 */
+.segsm.capscope button{display:flex;flex-direction:column;gap:2px;flex:1 1 0;
+  padding:9px 8px;line-height:1.3}
+.segsm.capscope button span{font-size:11px;font-weight:400;color:var(--label-3)}
+.segsm.capscope button[aria-pressed="true"] span{color:var(--label-2)}
+.hintline br{display:block;content:"";margin-top:2px}
 /* 弹窗内「标签 + 开关」一行：与 .field label 同字号 */
 .rowsw{padding-top:0}
 .rowsw .rowlbl{flex:1 1 auto;font-size:15px;line-height:20px;color:var(--label)}
@@ -5726,6 +5732,79 @@ function bindStepper(wrap,min,max,step){
   });
 }
 
+/* R2.100：每日上限编辑弹框 —— 基础上限 + 生效范围（按平台 / 全局）。
+   自绘控件：stepper 数字 + segsm 分段，不用浏览器原生 number/select。
+   超限只拦付费、免费继续——弹框顶部说明写清这条口径。 */
+function dailyCapDialog(cfg){
+  return new Promise(resolve=>{
+    const ov=document.getElementById("overlay");
+    const box=document.getElementById("alert");
+    box.classList.add("wide");
+    const base=Math.max(1,Number(cfg.base||cfg.limit||200)||200);
+    const scope=(cfg.scope==="global")?"global":"platform";
+    const seg=(v,label,sub)=>`<button type="button" data-scope="${v}"
+      aria-pressed="${scope===v}">${label}<span>${sub}</span></button>`;
+    box.innerHTML=`
+      <div class="head"><h2>编辑每日上限</h2>
+        <div class="msg">达到上限后只拦截付费模型，免费模型继续可用。基础值每天默认生效；点「+200」加码只当日有效、次日归零。</div></div>
+      <div class="field">
+        <label for="capBase">基础上限（积分）</label>
+        <div class="stepper" id="capStepper">
+          <button type="button" data-cstep="-1" aria-label="减少">−</button>
+          <input id="capBase" type="text" inputmode="numeric" value="${base}"
+            data-min="1" data-max="1000000" data-step="50" aria-label="基础上限（积分）">
+          <button type="button" data-cstep="1" aria-label="增加">+</button>
+        </div>
+        <div class="hintline">范围 1–1000000</div>
+      </div>
+      <div class="field">
+        <label>生效范围</label>
+        <div class="segsm wrap-seg capscope" id="capScope">
+          ${seg("platform","按平台","各 "+esc(num(base)))}
+          ${seg("global","全局","合计 "+esc(num(base)))}
+        </div>
+        <div class="hintline">按平台：WorkBuddy 和 Qoder 各自累计，各算各的上限。<br>
+          全局：两个平台加起来达到上限才拦付费。</div>
+      </div>
+      <div class="acts">
+        <button type="button" data-act="cancel">取消</button>
+        <button type="button" data-act="ok" class="primary">保存</button>
+      </div>`;
+    const close=val=>{ ov.classList.remove("show"); box.classList.remove("wide");
+      box.innerHTML=""; resolve(val); };
+    const inp=document.getElementById("capBase");
+    const lo=1,hi=1000000,stp=50;
+    const stepShift=d=>{
+      let n=Number(inp.value); if(!Number.isFinite(n)) n=lo;
+      inp.value=String(Math.max(lo,Math.min(hi,n+d*stp))); syncSubs();
+    };
+    const syncSubs=()=>{
+      const n=esc(num(Number(inp.value)||base));
+      const p=box.querySelector('[data-scope="platform"] span'); if(p) p.textContent="各 "+n;
+      const g=box.querySelector('[data-scope="global"] span'); if(g) g.textContent="合计 "+n;
+    };
+    box.querySelectorAll("[data-cstep]").forEach(b=>b.onclick=()=>stepShift(Number(b.dataset.cstep)));
+    inp.addEventListener("input",syncSubs);
+    let chosenScope=scope;
+    box.querySelectorAll("[data-scope]").forEach(b=>b.onclick=()=>{
+      chosenScope=b.dataset.scope;
+      box.querySelectorAll("[data-scope]").forEach(x=>
+        x.setAttribute("aria-pressed",String(x===b)));
+    });
+    box.querySelector('[data-act="cancel"]').onclick=()=>close(null);
+    box.querySelector('[data-act="ok"]').onclick=()=>{
+      const n=Number(inp.value.trim());
+      if(!Number.isFinite(n)||n<lo||n>hi){ toast("请输入 1–1000000 之间的数字"); return; }
+      close({limit:Math.round(n),scope:chosenScope});
+    };
+    inp.addEventListener("keydown",e=>{
+      if(e.key==="Enter"){ e.preventDefault(); box.querySelector('[data-act="ok"]').click(); }
+    });
+    ov.classList.add("show");
+    setTimeout(()=>{ inp.focus(); inp.select(); },60);
+  });
+}
+
 /* R2.59：每日积分消耗上限 —— 开关 + 累加（每次 +200）。
    用户拍板：点一下 200 → 400 → 600 这样累加；开关只控制开/关，互不影响。
    累加只改 limit 不自动开启（关闭状态下先设好数字、再打开，顺序更可控）。 */
@@ -5736,7 +5815,7 @@ function bindDailyCap(){
     const c=(SCH.data&&SCH.data.daily_credit_cap)||{};
     return {enabled:!!c.enabled, limit:Number(c.limit||200)||200,
             base:Number(c.base||200)||200, extra:Number(c.extra||0)||0,
-            today:(c.today||{})};
+            scope:(c.scope==="global")?"global":"platform", today:(c.today||{})};
   };
   const save=async patch=>{
     try{
@@ -5744,17 +5823,12 @@ function bindDailyCap(){
       await load("routes");
     }catch(e){ toast("保存失败："+e.message); }
   };
-  /* R2.63：编辑的是「基础值」（持久），不是生效值。点数字弹输入。 */
+  /* R2.100：编辑基础值 + 生效范围（按平台/全局）。点数字弹多字段弹框。 */
   const edit=tile.querySelector('[data-cap="edit"]');
   if(edit) edit.onclick=async()=>{
-    const c=cur();
-    const v=await inputDialog({title:"编辑每日上限",label:"基础上限（积分）",
-      message:"这是每天默认的上限；点「+200」加码只当日生效、次日自动归零。",
-      value:String(c.base),type:"number",min:1,max:1000000,step:50,hint:"范围 1–1000000"});
+    const v=await dailyCapDialog(cur());
     if(v==null) return;
-    const n=Number(v);
-    if(!Number.isFinite(n)||n<1||n>1000000){ toast("请输入 1–1000000 之间的数字"); return; }
-    await save({limit:Math.round(n)});
+    await save({limit:v.limit,scope:v.scope});
   };
   /* +200 走当日临时加码接口，不改持久配置；加码后多出「恢复」按钮。 */
   const plus=tile.querySelector('[data-cap="plus"]');
@@ -5787,22 +5861,31 @@ function bindDailyCap(){
 /* R2.59：策略区自绘控件 —— 三个小型构造函数 + 一个弹层选择器。
    规范：Apple HIG Controls（不出现浏览器原生 select / number / checkbox 外观）。 */
 
-/* 每日上限进度：每个平台一条（WB / Qoder 各自累计、不混加），
-   超过 80% 转橙、到顶转红，一眼看出「今天用了多少、还剩多少」。 */
+/* R2.100：每日上限进度。按平台=两条（WB/Qoder 各自对比 limit）；
+   全局=一条合计条（两平台之和对比 limit）。超 80% 转橙、到顶转红。 */
 function capBarHTML(cap){
   const limit=Number(cap.limit||200)||200;
   const today=cap.today||{};
-  const plats=[["workbuddy","WB"],["qoder","Qoder"]];
-  const bars=plats.map(([k])=>{
-    const used=Number(today[k]||0);
+  const global=(cap.scope==="global");
+  const oneBar=(used,title)=>{
     const pct=Math.max(0,Math.min(100,used/limit*100));
     const cls=used>=limit?"full":(pct>=80?"hot":"");
-    return `<i title="${esc(PLAT_FULL[k]||k)} ${num(used)} / ${num(limit)}"><b class="${cls}" style="width:${pct}%"></b></i>`;
-  }).join("");
-  const meta=plats.map(([k,n])=>`<span class="plat"><em>${n}</em>${num(Number(today[k]||0))}</span>`).join("");
-  /* R2.63：「今日已用」放最前，后面才是各平台数字——先说口径再看数。 */
+    return `<i title="${esc(title)} ${num(used)} / ${num(limit)}"><b class="${cls}" style="width:${pct}%"></b></i>`;
+  };
+  let bars,meta;
+  if(global){
+    const used=Number(today.workbuddy||0)+Number(today.qoder||0);
+    bars=oneBar(used,"两平台合计");
+    meta=`<span class="plat"><em>合计</em>${num(used)}</span>`;
+  }else{
+    const plats=[["workbuddy","WB"],["qoder","Qoder"]];
+    bars=plats.map(([k])=>oneBar(Number(today[k]||0),PLAT_FULL[k]||k)).join("");
+    meta=plats.map(([k,n])=>`<span class="plat"><em>${n}</em>${num(Number(today[k]||0))}</span>`).join("");
+  }
+  const scopeTag=global?"全局合计":"按平台各计";
+  /* 「今日已用」放最前，后面才是数字；末尾标出当前口径。 */
   return `<div class="capbar">${bars}</div>
-    <div class="capmeta"><span class="lbl">今日已用</span>${meta}</div>`;
+    <div class="capmeta"><span class="lbl">今日已用 · ${scopeTag}</span>${meta}</div>`;
 }
 
 /* 自绘下拉：<button> + 弹层（原生 <select> 的展开面板无法控制样式，
@@ -6035,7 +6118,7 @@ function renderSchedule(d){
     <div class="srow caprow" id="dailyCapTile">
       <div class="capbox">
         <div class="caphead">
-          <button type="button" class="lim" data-cap="edit" title="点击编辑基础上限">每日上限 ${esc(num(cap.base||200))} 积分</button>
+          <button type="button" class="lim" data-cap="edit" title="点击编辑上限与生效范围（超限只拦付费，免费继续）">每日上限 ${esc(num(cap.base||200))} 积分 · ${cap.scope==="global"?"全局":"按平台"}</button>
           <button type="button" class="plusbtn" data-cap="plus">+200</button>
           ${cap.extra>0?`<button type="button" class="plusbtn undo" data-cap="reset" title="清除今日加码，恢复基础值">恢复 ${esc(num(cap.extra))}</button>`:""}
           ${cap.enabled?"":pill("未开启","plain")}

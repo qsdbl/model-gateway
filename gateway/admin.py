@@ -1860,6 +1860,7 @@ def _daily_cap_view() -> dict[str, Any]:
         "base": eff["base"],            # 持久基础值（默认 200）
         "extra": eff["extra"],          # 当日临时加码（次日自动归零）
         "extra_day": eff["extra_day"],
+        "scope": str(cfg.get("scope") or "platform"),  # R2.100：platform/global
         "today": {
             "workbuddy": float(by_platform.get("workbuddy", 0.0) or 0.0),
             "qoder": float(by_platform.get("qoder", 0.0) or 0.0),
@@ -2034,8 +2035,13 @@ async def api_save_schedule(request: Request) -> dict:
             cap["limit"] = limit
         if "enabled" in patch:
             cap["enabled"] = bool(patch["enabled"])
+        # R2.100：生效范围 platform（各平台各自 limit）/ global（合计 limit）。
+        if "scope" in patch:
+            scope = str(patch["scope"])
+            cap["scope"] = scope if scope in ("platform", "global") else "platform"
         cap.setdefault("limit", 200)
         cap.setdefault("enabled", False)
+        cap.setdefault("scope", "platform")
         cfg["daily_credit_cap"] = cap
 
     router.save_config(cfg)

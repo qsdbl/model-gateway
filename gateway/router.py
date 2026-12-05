@@ -220,11 +220,13 @@ class Router:
             "probe_top_k": 6,
             # R2.65：账号亲和——同一会话固定走同一账号保 prompt cache。默认开启。
             "session_affinity": True,
-            # --- R2.59 每日积分消耗上限 ---
-            # limit：当天累计真实扣费的封顶值（WB + Qoder 各自独立、不混加）。
-            # enabled=False 时完全不拦；达到上限后拒绝所有请求。
+            # --- R2.59 每日积分消耗上限（R2.100 改为只拦付费）---
+            # limit：当天累计真实扣费的封顶值。
+            # scope：platform=WB/Qoder 各自独立各算各的 limit（默认）；
+            #        global=两平台合计达到 limit 才拦。
+            # enabled=False 时完全不拦；超限只拦**付费候选**，免费模型照常用。
             # 后台点「+200」只改 limit，不改 enabled——开启/关闭是独立开关。
-            "daily_credit_cap": {"enabled": False, "limit": 200},
+            "daily_credit_cap": {"enabled": False, "limit": 200, "scope": "platform"},
         }
         if self.config_path.exists():
             try:
@@ -247,6 +249,10 @@ class Router:
                 default.update(data)
             except Exception:
                 pass
+        # R2.100：老配置文件没有 scope 字段 → 补默认 platform，向后兼容。
+        cap = default.get("daily_credit_cap")
+        if isinstance(cap, dict) and cap.get("scope") not in ("platform", "global"):
+            cap["scope"] = "platform"
         return default
 
     def mode_config(self, cfg: dict[str, Any] | None = None, mode: str = "low") -> dict[str, Any]:

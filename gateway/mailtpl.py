@@ -42,7 +42,7 @@ DEFAULTS: dict[str, dict[str, str]] = {
     },
     "daily_cap": {
         "subject": "[网关] 已达每日积分上限 {{limit}} 积分",
-        "body": "{{date}} 的累计消耗已达每日上限 {{limit}} 积分，网关开始拒绝新请求。",
+        "body": "{{date}} 的累计消耗已达每日上限 {{limit}} 积分，付费模型暂时不可用，免费模型仍可继续调用。",
     },
     "free_available": {
         "subject": "[网关] 免费池已恢复 {{free}} 组",

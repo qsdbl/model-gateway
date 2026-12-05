@@ -341,12 +341,6 @@ async def responses_endpoint(request: Request) -> Any:
     except Exception:
         pass
 
-    # R2.59：每日积分上限（与 /v1/chat/completions 同一个闸门，两入口口径必须一致）
-    from .app import _daily_cap_block
-    blocked = _daily_cap_block(request)
-    if blocked:
-        raise HTTPException(status_code=429, detail=blocked)
-
     # P8 修复 BUG-2：记录请求提前到校验之前，失败/404 也能落库审计
     req_id = store.record_request(
         public_model=model,
@@ -434,6 +428,12 @@ async def responses_endpoint(request: Request) -> Any:
         finalize("error", f"route:{plan.reason}")
         raise HTTPException(status_code=503, detail=plan.reason)
     chosen = plan.candidates[0]
+    # R2.100：与 chat 入口同口径——每日上限只拦付费候选，免费档放行。
+    from .app import _daily_cap_block
+    blocked = _daily_cap_block(request, chosen)
+    if blocked:
+        finalize("error", f"daily_cap:{blocked}")
+        raise HTTPException(status_code=429, detail=blocked)
     fields.update({
         "platform": chosen.platform,
         "model_name": chosen.model_name,

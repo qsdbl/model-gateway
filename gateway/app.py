@@ -679,11 +679,16 @@ async def chat_completions_control(request: Request) -> dict[str, str]:
     return {"status": "ok"}
 
 
-def _daily_cap_block(request: Request) -> str | None:
-    """R2.59：每日积分上限已满时返回拒绝文案，否则 None。
+def _daily_cap_block(request: Request, candidate=None) -> str | None:
+    """R2.100：每日积分上限只拦**付费候选**，免费模型照常用。
 
-    放在路由之前：超限是「今天到此为止」的全局闸门，连免费模型一起拒——
-    用户要的就是「不再产生任何调用」。上限只认真实扣费（不估算）。
+    口径从「今天网关停摆」改为「今天不再花积分」：免费模型不消耗积分，
+    超限后仍可正常调用；只有本次选中付费候选时才拦。上限只认真实扣费。
+
+    candidate = 本次 best 候选（scheduler.Candidate）：
+    - 免费档（_tier == TIER_FREE）→ 直接放行，不查上限；
+    - 付费/未知档 → scope=platform 时只拦超限的那个平台；scope=global 拦全部。
+    candidate=None（兼容旧调用/拿不到候选）→ 保守按状态拦。
     """
     from . import notify
 
@@ -693,6 +698,18 @@ def _daily_cap_block(request: Request) -> str | None:
         return None          # 取数异常绝不拦请求
     if not state:
         return None
+    if candidate is not None:
+        try:
+            from . import scheduler as SCHED
+            if SCHED._tier(candidate) == SCHED.TIER_FREE:
+                return None          # 本次走官方免费池，不花积分 → 放行
+        except Exception:
+            pass                     # 判档失败则按保守处理
+        scope = str(state.get("scope") or "platform")
+        if scope == "platform":
+            cand_plat = str(getattr(candidate, "platform", "") or "").lower()
+            if cand_plat and cand_plat != str(state["platform"]).lower():
+                return None          # 按平台口径：另一个平台没超限，不拦
     try:
         link, cta = _admin_deep_link(request, "routes")
         notify.notify_daily_cap_reached(state, cta=cta, link=link)
@@ -724,10 +741,6 @@ async def chat_completions(request: Request) -> Any:
         _aff.use_key(aff_key)
     except Exception:
         pass
-
-    blocked = _daily_cap_block(request)
-    if blocked:
-        raise HTTPException(status_code=429, detail=blocked)
 
     req_id = store.record_request(
         public_model=payload["model"], stream=stream, payload=payload
@@ -774,6 +787,16 @@ async def chat_completions(request: Request) -> Any:
         )
         raise HTTPException(status_code=503, detail=plan.reason)
     chosen = plan.candidates[0]
+    # R2.100：每日上限只拦付费候选——必须在拿到 chosen 之后判断（免费档放行）。
+    # 被拦时把刚建的 pending 记录收尾，避免留下「进行中」的幽灵行。
+    blocked = _daily_cap_block(request, chosen)
+    if blocked:
+        store.finalize_request(
+            req_id, status="error", error=f"daily_cap:{blocked}",
+            latency_ms=int((time.monotonic() - started) * 1000),
+            token_estimate=token_estimate,
+        )
+        raise HTTPException(status_code=429, detail=blocked)
     route_fields = {
         "platform": chosen.platform,
         "model_name": chosen.model_name,

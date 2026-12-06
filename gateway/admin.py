@@ -1370,12 +1370,17 @@ def _temp_disabled_models() -> list[dict]:
 
 
 def _model_dispatch_state() -> dict[str, str]:
-    """{小写 model id: 'temp'|'perm'}，给模型列表/实际调度区打「已禁用」徽标用。"""
+    """{小写 model id: 'temp'|'perm'|'dead'}，给模型列表/实际调度区打「已禁用」徽标用。"""
     state: dict[str, str] = {}
     try:
         cfg = router.load_config()
         for mid in (cfg.get("disabled_models") or []):
             state[str(mid).lower()] = "perm"
+        # R2.104：上游已下架（自动拉黑）。用 dead 与用户手动 perm 区分开，
+        # 否则用户在界面上看到「已停用」会以为自己关过它。
+        for it in (cfg.get("dead_models") or []):
+            if isinstance(it, dict) and it.get("model"):
+                state.setdefault(str(it["model"]).lower(), "dead")
     except Exception:
         pass
     for it in _temp_disabled_models():
@@ -1383,10 +1388,23 @@ def _model_dispatch_state() -> dict[str, str]:
     return state
 
 
+def _dead_models() -> list[dict]:
+    """R2.104：上游已下架被自动拉黑的模型清单（给后台展示/手动恢复）。"""
+    try:
+        items = router.load_config().get("dead_models") or []
+    except Exception:
+        return []
+    return [it for it in items if isinstance(it, dict)]
+
+
 def _model_dispatch_info() -> dict:
-    """R2.60：模型页要的两块数据——临时禁用清单 + 各模型禁用状态。"""
+    """R2.60：模型页要的两块数据——临时禁用清单 + 各模型禁用状态。
+
+    R2.104 追加 dead_models：上游声明模型不存在、被自动拉黑的 (平台, 模型)。
+    """
     return {
         "temp_disabled": _temp_disabled_models(),
+        "dead_models": _dead_models(),
         "dispatch_state": _model_dispatch_state(),
     }
 
@@ -1429,6 +1447,10 @@ async def api_model_dispatch(request: Request) -> dict:
     if action == "restore":
         disabled = [x for x in disabled if not same(x, model)]
         cfg["disabled_models"] = disabled
+        # R2.104：顺手清掉「上游已下架」自动拉黑（用户点了恢复就是想再试一次）。
+        # 不清的话模型页上点了恢复、调度池里仍然没它，看着像按钮失灵。
+        dead = [it for it in (cfg.get("dead_models") or []) if isinstance(it, dict)]
+        cfg["dead_models"] = [it for it in dead if not same(it.get("model") or "", model)]
         router.save_config(cfg)
         removed = 0
         try:
@@ -1450,6 +1472,10 @@ async def api_model_dispatch(request: Request) -> dict:
         if not any(same(x, model) for x in disabled):
             disabled.append(model)
         cfg["disabled_models"] = disabled
+        # R2.104：手动永久禁用时，把自动拉黑记录一起清掉，避免同一模型
+        # 在清单里出现两条（用户看到的「已停用」来源应该只有一处）。
+        dead = [it for it in (cfg.get("dead_models") or []) if isinstance(it, dict)]
+        cfg["dead_models"] = [it for it in dead if not same(it.get("model") or "", model)]
         router.save_config(cfg)
         # 永久禁用时把残留的临时禁用一起清掉，免得「恢复了临时、永久还拦着」的困惑。
         try:

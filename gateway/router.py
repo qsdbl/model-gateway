@@ -184,6 +184,11 @@ class Router:
             "ui_low_order": [],
             "enabled_accounts": [],     # 空=全部
             "disabled_models": [],      # 被禁用的模型，调度时直接跳过
+            # R2.104：上游明确说「模型不存在」时自动拉黑的清单。
+            # 与 disabled_models 分开存放——一个是用户手动停用，一个是机器判定上游下架，
+            # 语义不同，混在一起用户就分不清哪个是自己关的。
+            # 条目：{"model": str, "platform": str|None, "reason": str, "at": epoch}
+            "dead_models": [],
             "manual_model": None,       # 旧置顶键（兼容；R2.51 起由 manual_model_low/high 取代）
             # R2.51：low / high 各自独立的置顶模型。旧 manual_model 兼容读取：
             # 没写新键时回退到它，写新键后不再受它影响，避免老用户配置失效。
@@ -253,6 +258,9 @@ class Router:
         cap = default.get("daily_credit_cap")
         if isinstance(cap, dict) and cap.get("scope") not in ("platform", "global"):
             cap["scope"] = "platform"
+        # R2.104：老配置文件没有 dead_models → 补空列表，避免下游 .get 出 None。
+        if not isinstance(default.get("dead_models"), list):
+            default["dead_models"] = []
         return default
 
     def mode_config(self, cfg: dict[str, Any] | None = None, mode: str = "low") -> dict[str, Any]:
@@ -261,7 +269,7 @@ class Router:
         prof = dict((cfg.get("profiles") or {}).get(mode) or {})
         # 全局项对两模式都可见
         for key in ("platform_order", "free_first", "enabled_accounts",
-                    "disabled_models", "hidden_models", "low_balance_alert"):
+                    "disabled_models", "dead_models", "hidden_models", "low_balance_alert"):
             prof[key] = cfg.get(key)
         prof["mode"] = mode
         return prof

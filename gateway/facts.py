@@ -141,6 +141,11 @@ def collect() -> dict[str, Any]:
             "free_upto": free_upto,
             "flat_credit": flat,
             "disabled": mid in set(cfg.get("disabled_models") or []),
+            # R2.104：上游已下架、被自动拉黑。跟用户手动 disabled 分开标，
+            # 事实块里也要能看出「这个模型不是不能给你用，是上游没了」。
+            "dead": any(str(it.get("model") or "") == mid
+                        for it in (cfg.get("dead_models") or [])
+                        if isinstance(it, dict)),
         })
     # 排序：免费区间最长的排前面，其次按目录倍率
     tiers.sort(key=lambda t: (
@@ -157,6 +162,7 @@ def collect() -> dict[str, Any]:
         "free_first": bool(cfg.get("free_first", True)),
         "allow_paid": bool(cfg.get("allow_paid", True)),
         "disabled_models": list(cfg.get("disabled_models") or []),
+        "dead_models": [it for it in (cfg.get("dead_models") or []) if isinstance(it, dict)],
         "model_order": list(cfg.get("model_order") or []),
         "accounts": accounts,
         "tiers": tiers,
@@ -257,6 +263,11 @@ def render(
     disabled = data.get("disabled_models") or []
     if disabled:
         lines.append("已停用（不要推荐给用户）：" + "、".join(disabled))
+
+    dead = [str(it.get("model")) for it in (data.get("dead_models") or [])
+            if isinstance(it, dict) and it.get("model")]
+    if dead:
+        lines.append("上游已下架、不要推荐给用户：" + "、".join(sorted(set(dead))))
 
     lines.append(
         "如果用户问「你是什么模型」，回答要包含上面的模型 id（例如 "

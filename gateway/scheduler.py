@@ -606,6 +606,10 @@ def build_plan(
         pass
 
     # ---- 能力筛选 ----
+    # R2.104：上游明确说「模型不存在」的清单。按 (platform, model) 粒度排除——
+    # 同一个模型名在两个平台是两回事（比如 DeepSeek 系两边都有），
+    # 若只按模型名全局拉黑，会把另一平台还能用的同名模型一起干掉。
+    dead = _dead_model_keys(mcfg)
     capable: list[Candidate] = []
     for c in pool:
         if c.model_name in hidden:
@@ -615,6 +619,10 @@ def build_plan(
         if c.model_name in disabled:
             rejected.append({"account": c.account_label, "model": c.model_name,
                              "reason": "模型已被禁用"})
+            continue
+        if (str(c.platform).lower(), c.model_name) in dead:
+            rejected.append({"account": c.account_label, "model": c.model_name,
+                             "reason": "上游已下架（模型不存在，自动拉黑）"})
             continue
         if need_tools and c.tools is not True:
             rejected.append({"account": c.account_label, "model": c.model_name,
@@ -919,9 +927,104 @@ def is_retryable(reason: str) -> bool:
     low = reason.lower()
     if "11128" in low or "11101" in low:
         return False
+    # R2.104：上游说「模型不存在」→ 换号换模型是有意义的，必须放行。
+    # 这一条要在下面「http 400 不可重试」之前判，否则 11102 会被 400 一口吞掉。
+    if is_dead_model_error(reason):
+        return True
     if "http 400" in low or "http 401" in low or "http 403" in low:
         return False
     return any(m in low for m in _RETRY_MARKERS)
+
+
+# ---------- R2.104：上游声明的「模型不存在」→ 自动拉黑 ----------
+#
+# 背景（2026-12-06 实测）：`hunyuan-2.0-thinking` 一直在 catalog() 里（credits_factor
+# 还标着 0.04），实际推理必回 `HTTP 400 {"code":11102,"msg":"model [...]
+# service info not found"}`、`retry_policy.retry=false`。原来的 is_retryable 见到
+# 「http 400」直接判不可重试 → 不换号、不冷却 → 下一次请求还挑它 → 用户反复看到
+# 「自定义模型出现错误」。它历史上 4 次调用 0 次成功。
+#
+# 修法不是「见到 400 就重试」（400 多半是参数错，重试没意义还费钱），而是把
+# 「上游明确说这个模型没了」单独识别出来，按 (platform, model) 拉黑，并把这次
+# 请求降级成「可换号重试」——毕竟换个模型是有意义的。
+DEAD_MODEL_CODES = ("11102",)
+DEAD_MODEL_MARKERS = (
+    "service info not found",
+    "model not found",
+    "model_not_found",
+    "no such model",
+    "model does not exist",
+)
+
+
+def is_dead_model_error(reason: str | None) -> bool:
+    """上游是不是在说「这个模型不存在 / 已下架」。"""
+    low = str(reason or "").lower()
+    if not low:
+        return False
+    if any(f"code:{c}" == low.replace(" ", "") for c in DEAD_MODEL_CODES):
+        return True
+    if any(c in low for c in DEAD_MODEL_CODES) and "model" in low:
+        return True
+    return any(m in low for m in DEAD_MODEL_MARKERS)
+
+
+def _dead_model_keys(mcfg: dict | None) -> set[tuple[str, str]]:
+    """{(platform_lower, model)} —— 供候选池过滤。platform 空表示不限平台。"""
+    out: set[tuple[str, str]] = set()
+    for it in ((mcfg or {}).get("dead_models") or []):
+        if not isinstance(it, dict):
+            continue
+        model = str(it.get("model") or "").strip()
+        if not model:
+            continue
+        plat = str(it.get("platform") or "").strip().lower()
+        out.add((plat, model))
+    return out
+
+
+def _is_dead_model(candidate: Candidate, keys: set[tuple[str, str]]) -> bool:
+    plat = str(candidate.platform or "").lower()
+    return ((plat, candidate.model_name) in keys
+            or ("", candidate.model_name) in keys)
+
+
+def mark_dead_model(candidate: Candidate, reason: str) -> None:
+    """把 (平台, 模型) 写进 dead_models，永久跳过。
+
+    只写配置，不动 cooldowns——这是「上游没这个模型了」，不是「这个账号被限流」，
+    混淆会让「账号冷却」界面上冒出一堆看不懂的条目。
+    """
+    from .app import router
+    from .store import store
+
+    try:
+        cfg = router.load_config()
+        items = [it for it in (cfg.get("dead_models") or []) if isinstance(it, dict)]
+        plat = str(candidate.platform or "").lower()
+        for it in items:
+            if (str(it.get("model")) == candidate.model_name
+                    and str(it.get("platform") or "").lower() == plat):
+                return  # 已在清单里，不重复写日志
+        items.append({
+            "model": candidate.model_name,
+            "platform": plat or None,
+            "reason": str(reason or "")[:200],
+            "at": time.time(),
+        })
+        cfg["dead_models"] = items
+        router.save_config(cfg)
+    except Exception:
+        return
+    try:
+        store.log_schedule(
+            "dead_model",
+            f"{_plain_account(candidate.account_label)}/{candidate.model_name} "
+            f"上游已下架（{str(reason)[:100]}），已自动拉黑不再调度",
+            "warn",
+        )
+    except Exception:
+        pass
 
 
 def cooldown_for(reason: str, default_seconds: float = 300.0) -> float:

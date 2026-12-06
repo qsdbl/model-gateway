@@ -157,8 +157,13 @@ def _is_retryable(reason: str) -> bool:
 
 
 def _cool_down(cand, reason: str) -> None:
-    from .scheduler import cooldown_for, mark_cooldown
+    from .scheduler import cooldown_for, is_dead_model_error, mark_cooldown, mark_dead_model
 
+    # R2.104：上游明确说「模型不存在」→ 拉黑整个 (平台, 模型)，不是这个账号冷却。
+    # 冷却只影响一个账号，可模型下架是全账号的事，冷却完下次照样撞 11102。
+    if is_dead_model_error(reason):
+        mark_dead_model(cand, reason)
+        return
     try:
         mark_cooldown(cand, cooldown_for(reason), reason)
     except Exception:
@@ -1074,6 +1079,11 @@ async def chat_completions(request: Request) -> Any:
                             _log_switch(cand, e.reason, attempt, len(cands))
                             continue
                         # 没得换了（或内容已吐出一半不可挽回）→ 立即报错
+                        # R2.104：上游说「模型不存在」时，即使没得换也要拉黑，
+                        # 否则下一个请求继续挑它，用户看到的是「每次都说模型错误」。
+                        from .scheduler import is_dead_model_error
+                        if is_dead_model_error(e.reason):
+                            _cool_down(cand, e.reason)
                         outcome, outcome_error = "error", e.reason
                         try:
                             yield "data: " + json.dumps(
@@ -1182,6 +1192,11 @@ async def chat_completions(request: Request) -> Any:
                 _cool_down(cand, e.reason)
                 _log_switch(cand, e.reason, attempt, len(cands))
                 continue
+            # R2.104：走到这里说明没得换了（或不可重试）。即便如此，只要上游说的是
+            # 「模型不存在」，仍要把它拉黑——否则下一个请求还会挑它，无限循环。
+            from .scheduler import is_dead_model_error
+            if is_dead_model_error(e.reason):
+                _cool_down(cand, e.reason)
             finalize("error", error=e.reason)
             raise HTTPException(status_code=502, detail={"error": e.reason})
         except Exception as e:  # noqa: BLE001

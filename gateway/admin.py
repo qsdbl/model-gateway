@@ -1530,6 +1530,214 @@ async def api_model_dispatch_list(request: Request) -> dict:
     return {"ok": True, **_model_dispatch_info()}
 
 
+# ---------- R2.105：切换前探活 ----------
+
+# 一个账号上探不通，换账号再试几次。为什么不是「换模型」：
+# 失败原因可能是这个账号额度用完/凭据失效，而不是模型坏了——
+# 那种情况下换账号就好了，换模型是误伤。所以先穷尽账号，再判定模型不可用。
+SWITCH_CHECK_MAX_ACCOUNTS = 2
+
+# 探活结果对用户的说法（前端也能自己拼，但后端给一份保证口径统一）
+_KIND_TEXT = {
+    "dead_model": "上游已下架该模型",
+    "quota": "额度或频率已用完",
+    "auth": "账号凭据失效",
+    "other": "探活失败",
+}
+
+
+def _switch_candidates(mode: str) -> list[dict]:
+    """切换列表：本档位当前可切、按倍率从低到高。
+
+    与模型页列表同一口径（前端模型列表就是按 price_factor 升序的），
+    这样「探不通换下一个」换到的，正是用户在界面上看到的下一行。
+    """
+    cfg = router.load_config()
+    disabled = {str(x) for x in (cfg.get("disabled_models") or [])}
+    dead = {(str(it.get("platform") or "").lower(), str(it.get("model") or ""))
+            for it in (cfg.get("dead_models") or []) if isinstance(it, dict)}
+    try:
+        view = _model_view(est_tokens=200, include_qoder=(mode == "high"))
+    except Exception:
+        return []
+    out: list[dict] = []
+    for m in view:
+        mid = str(m.get("model") or "")
+        plat = str(m.get("platform") or "workbuddy").lower()
+        if not mid or mid in disabled:
+            continue
+        if (plat, mid) in dead or ("", mid) in dead:
+            continue
+        out.append(m)
+    # _model_view 已经按 (置顶, 免费档, cost, 名字) 排好；这里再按倍率升序稳定排一次，
+    # 让「下一个」严格等于「倍率更低的那个」。倍率缺失的排最后（与前端 999 口径一致）。
+    out.sort(key=lambda m: (m.get("factor") if m.get("factor") is not None else 999.0,
+                            str(m.get("model"))))
+    return out
+
+
+def _accounts_for_switch(plat: str, mode: str) -> list[str]:
+    """探活该用哪些账号：优先该模型所在平台、状态为 ok 的账号。
+
+    只看 auth_status=ok —— 401 的账号探什么都会失败，拿它探活等于把所有模型
+    都判成坏的（R2.102 口径：凭据失效优先级最高）。
+    """
+    try:
+        accts = store.list_accounts()
+    except Exception:
+        accts = []
+    ok: list[str] = []
+    for a in accts:
+        label = str(a.get("label") or "")
+        if not label:
+            continue
+        # 只排除明确的失效/停用；unknown 仍可试（冷启动时新账号就是 unknown，
+        # 一刀切排除会导致「刚加的账号永远探不到」）。
+        if str(a.get("auth_status") or "").lower() in ("expired", "disabled"):
+            continue
+        if a.get("enabled") in (0, False):
+            continue
+        if str(a.get("platform") or "workbuddy").lower() != plat:
+            continue
+        ok.append(label)
+    return ok
+
+
+def _probe_one_model(model_name: str, platform: str) -> dict:
+    """在一个平台上探活某模型：逐个账号试，任一成功即算可用。
+
+    返回 {model, platform, ok, kind, error, account}。
+    """
+    from . import probe as PROBE
+
+    labels = _accounts_for_switch(platform, "low")
+    if not labels:
+        return {"model": model_name, "platform": platform, "ok": False,
+                "kind": "auth", "error": f"{platform} 没有状态正常的账号",
+                "account": None}
+    last: dict = {}
+    for label in labels[:SWITCH_CHECK_MAX_ACCOUNTS]:
+        r = PROBE.run_liveness(label, model_name)
+        if r.get("ok"):
+            return {"model": model_name, "platform": platform, "ok": True,
+                    "kind": "ok", "error": None, "account": label}
+        last = r
+        last["account"] = label
+    return {"model": model_name, "platform": platform, "ok": False,
+            "kind": last.get("kind") or "other",
+            "error": last.get("error"), "account": last.get("account")}
+
+
+@admin.post("/models/switchcheck")
+async def api_model_switch_check(request: Request) -> dict:
+    """R2.105：切模型之前先探一发，探不通就按倍率换下一个。
+
+    body: {model, mode?: "low"|"high", max_try?: int}
+
+    用户诉求（2026-12-06）：「以后在切模型之前是不是应该测试一下是否可用呢？」
+    拍板口径：探测用最小化请求只验连通；探不通就按切换列表（倍率升序）换下一个。
+
+    返回：
+      target      最终建议切过去的模型（探通的第一个）；全都不通时 None
+      target_meta 该模型在切换列表里的元信息（platform / factor / display_name）
+      tried       探过的模型列表，每项带 ok/kind/error/account —— 前端据此说明
+      skipped     因为不可用被跳过的（带原因）
+      all_ok      是否目标模型一次就通（前端可据此决定要不要提示「已自动切换」）
+
+    注意：本接口**只探测、不写配置**。写置顶由前端拿到 target 后再调
+    POST /schedule，这样「探测」与「改配置」两件事分开，重试/取消都不会留脏状态。
+    """
+    require_admin_token(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="invalid json")
+    body = body or {}
+    want = str(body.get("model") or "").strip()
+    mode = str(body.get("mode") or "low").lower()
+    if mode not in ("low", "high"):
+        mode = "low"
+    if not want:
+        raise HTTPException(status_code=400, detail="model required")
+    try:
+        max_try = int(body.get("max_try") or 4)
+    except (TypeError, ValueError):
+        max_try = 4
+    max_try = max(1, min(10, max_try))
+
+    cands = _switch_candidates(mode)
+    by_name = {str(m.get("model") or "").lower(): m for m in cands}
+
+    # 从用户点的那个模型开始，按切换列表顺序往下走（倍率升序）。
+    start = next((i for i, m in enumerate(cands)
+                  if str(m.get("model") or "").lower() == want.lower()), None)
+    if start is None:
+        # 用户点的模型不在可切列表里（被禁用/已下架/目录里没有）→ 说明白，不瞎探。
+        return {
+            "ok": True, "mode": mode, "wanted": want,
+            "target": None, "target_meta": None, "tried": [], "skipped": [],
+            "all_ok": False,
+            "reason": "该模型当前不可切换（可能已禁用、已下架或不在目录里）",
+        }
+
+    queue = [cands[start]] + [m for m in cands if m is not cands[start]]
+    tried: list[dict] = []
+    skipped: list[dict] = []
+    target: dict | None = None
+
+    for m in queue[:max_try]:
+        mid = str(m.get("model") or "")
+        plat = str(m.get("platform") or "workbuddy").lower()
+        # 探活要真打上游，同步网络调用 → 必须 to_thread（本项目 C4-A 判例）
+        r = await asyncio.to_thread(_probe_one_model, mid, plat)
+        r["display_name"] = m.get("display_name") or mid
+        r["factor"] = m.get("factor")
+        tried.append(r)
+        if r.get("ok"):
+            target = r
+            break
+        skipped.append({
+            "model": mid,
+            "display_name": r["display_name"],
+            "platform": plat,
+            "kind": r.get("kind"),
+            "reason": _KIND_TEXT.get(str(r.get("kind")), "探活失败"),
+        })
+        # 模型不存在 → 顺手拉黑，别让它下次再被挑出来（R2.104 同一套口径）
+        if r.get("kind") == "dead_model":
+            try:
+                from .scheduler import mark_dead_model
+                # Candidate 从 router 模块取（模块级），不从 .router 直接 import：
+                # 后者在 app→admin 的挂载链上会撞循环导入。
+                from . import router as router_mod
+
+                mark_dead_model(router_mod.Candidate(
+                    account_label=str(r.get("account") or ""),
+                    platform=plat, model_name=mid, public_name=None,
+                    balance=None, balance_unit=None, auth_status="ok",
+                    is_free=None, price_factor=m.get("factor"),
+                    promotion_until=None, tools=True, image=False,
+                    context_window=None, price_fetched_at=None,
+                ), str(r.get("error") or ""))
+            except Exception:
+                pass
+
+    return {
+        "ok": True,
+        "mode": mode,
+        "wanted": want,
+        "target": target["model"] if target else None,
+        "target_meta": ({"model": target["model"], "platform": target["platform"],
+                         "display_name": target["display_name"],
+                         "factor": target["factor"]} if target else None),
+        "tried": tried,
+        "skipped": skipped,
+        # 选中的正好是用户点的那个 → 不需要提示「已自动切换」
+        "all_ok": bool(target and str(target["model"]).lower() == want.lower()),
+        "reason": None if target else "候选模型全部探活失败",
+    }
+
+
 def _current_manual_model(mode: str = "low") -> str | None:
     """R2.51：某档位当前置顶的模型，前端据此显示恢复按钮。
 

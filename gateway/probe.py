@@ -124,6 +124,31 @@ def _credit_from_frames(frames: list[str]) -> tuple[float | None, int | None]:
     return credit, tokens
 
 
+def _frame_error(frame: str | None) -> str | None:
+    """SSE 帧里如果带 error，取出它的 message/详情。
+
+    上游有「HTTP 200 但体内报错」的情况（R2.x 流式错误藏 SSE 帧那次踩过），
+    探活时只看「有没有拿到帧」不够，还得看这一帧本身是不是错误帧。
+    """
+    if not frame or not frame.startswith("data: "):
+        return None
+    body = frame[6:].strip()
+    if not body or body == "[DONE]":
+        return None
+    try:
+        obj = json.loads(body)
+    except Exception:
+        return None
+    err = obj.get("error")
+    if err is None:
+        return None
+    if isinstance(err, dict):
+        msg = err.get("message") or err.get("msg") or json.dumps(err, ensure_ascii=False)
+        code = err.get("code")
+        return f"code:{code} {msg}" if code is not None else str(msg)
+    return str(err)
+
+
 def default_account() -> str | None:
     """探针用哪个账号：取第一个有凭据的账号。
 
@@ -151,6 +176,91 @@ def _probe_prompt() -> str:
     """探针用的填充文本：长度够跨过免费门槛，内容无害。"""
     filler = "测" * PROBE_PROMPT_CHARS
     return f"只回复一个字：好。{filler}"
+
+
+# ---------- R2.105：切换前的最小化连通性探测 ----------
+#
+# 和上面的 run_probe 是**两件事**，不要合并：
+#   run_probe   = 价格标定，故意用长 prompt 跨过免费门槛，为了量出真实扣费；
+#   run_liveness = 切换前探活，故意用最短 prompt + max_tokens=1，
+#                  只为回答「这个模型现在能不能用」，不管花多少积分。
+#
+# 为什么需要它（用户提出，2026-12-06）：切到一个坏模型后才发现不能用，
+# 用户看到的是一句「自定义模型出现错误」，还得自己再切回来——体验很差。
+# 而且坏法有好几种，报错文案完全不同，用户分不清该等（额度耗尽）、
+# 该重新扫码（凭据失效）、还是这个模型以后都别用了（上游下架）。
+
+# 探活失败归类。前端按 kind 决定文案与后续动作。
+LIVE_OK = "ok"
+LIVE_DEAD_MODEL = "dead_model"   # 上游没这个模型 → 可以写 dead_models
+LIVE_QUOTA = "quota"             # 额度/频率用完 → 等重置，不是坏模型
+LIVE_AUTH = "auth"               # 凭据失效 → 去重新扫码
+LIVE_OTHER = "other"             # 其他（超时/连接/未知）
+
+
+def classify_liveness_error(reason: str | None) -> str:
+    """把探活的失败原因归到 LIVE_* 类别。"""
+    from .scheduler import is_dead_model_error
+
+    low = str(reason or "").lower()
+    if not low:
+        return LIVE_OTHER
+    if is_dead_model_error(reason):
+        return LIVE_DEAD_MODEL
+    if "6004" in low or "429" in low or "频率限制" in low or "quota" in low:
+        return LIVE_QUOTA
+    if "401" in low or "403" in low or "credential" in low or "authorization" in low:
+        return LIVE_AUTH
+    return LIVE_OTHER
+
+
+LIVE_PROMPT = "hi"          # 最短：只为了让上游走完一次完整推理
+LIVE_MAX_TOKENS = 1         # 最短输出：验证连通不需要真的生成内容
+
+
+def run_liveness(account_label: str, model_name: str) -> dict[str, Any]:
+    """切换前探活：这个 (账号, 模型) 现在能不能用。
+
+    成本控制（用户拍板「最小化请求，只验证连通」）：
+    - prompt 只有 "hi"（约 1~2 token），不跨免费门槛，多半直接免费；
+    - max_tokens=1，最多生成 1 个 token；
+    - 不重试。探活失败就是失败，重试只是多花钱。
+
+    返回 {ok, kind, error, reset_at}：
+    - ok=True  → kind=LIVE_OK
+    - ok=False → kind ∈ {dead_model, quota, auth, other}，error 是上游原文截断
+    """
+    from . import workbuddy_upstream as UP
+
+    payload = {
+        "model": model_name,
+        "messages": [{"role": "user", "content": LIVE_PROMPT}],
+        "max_tokens": LIVE_MAX_TOKENS,
+        "temperature": 0,
+        "stream": True,
+    }
+    ctx = UP.use_account(account_label)
+    try:
+        # 消费第一帧就够：能拿到帧就说明上游认这个模型、认这份凭据。
+        # 不 list() 全量——探活不需要等它把 1 个 token 吐完再收尾。
+        it = UP.iter_sse(payload, model=model_name)
+        first = next(iter(it), None)
+        if first is None:
+            return {"ok": False, "kind": LIVE_OTHER, "error": "上游没有返回任何数据",
+                    "reset_at": None}
+        # 帧里可能藏着 error（上游 HTTP 200 但 SSE 体内报错）
+        err = _frame_error(first)
+        if err:
+            kind = classify_liveness_error(err)
+            return {"ok": False, "kind": kind, "error": str(err)[:200],
+                    "reset_at": parse_reset_time(str(err))}
+        return {"ok": True, "kind": LIVE_OK, "error": None, "reset_at": None}
+    except Exception as exc:  # noqa: BLE001
+        reason = str(exc)
+        return {"ok": False, "kind": classify_liveness_error(reason),
+                "error": reason[:200], "reset_at": parse_reset_time(reason)}
+    finally:
+        UP.reset_account(ctx)
 
 
 def run_probe(account_label: str, model_name: str) -> dict[str, Any]:

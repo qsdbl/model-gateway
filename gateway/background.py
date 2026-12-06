@@ -130,6 +130,8 @@ def _warm_catalog() -> dict[str, Any]:
     上游慢时 fetch 也会失败，warm_catalog() 内部会「失败续期 at」，保证 at 常新，
     请求路径只命中缓存。这里只负责调度与留痕，具体 stale-while-revalidate 在
     workbuddy_upstream.warm_catalog()。
+
+    R2.105：目录刷新后顺手对新出现的模型做一次探活预检（见 _precheck_new_models）。
     """
     from .workbuddy_upstream import warm_catalog
 
@@ -142,9 +144,152 @@ def _warm_catalog() -> dict[str, Any]:
         result = {**result, "balances": bal}
     except Exception as exc:  # noqa: BLE001
         result = {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
+    # 只在真拉到目录时才预检（失败续期的那次拿到的是旧目录，没有「新增」可言）
+    if result.get("ok"):
+        try:
+            result["precheck"] = _precheck_new_models()
+        except Exception as exc:  # noqa: BLE001 — 预检是旁路，不能影响预热
+            result["precheck"] = {"ok": False, "error": str(exc)[:120]}
     TASKS.mark_run("catalog_warm",
                    "缓存已刷新" if result.get("ok") else "刷新失败：%s" % result.get("error", "")[:60])
     return result
+
+
+# 目录预检的状态落在路由配置里（跟着部署走、用户在后台能看见/清掉），
+# 结构：{"seen": [模型名...], "dead": {模型名: {at, reason}}, "checked_at": epoch}
+PRECHECK_KEY = "catalog_precheck"
+# 每次预检最多探几个新模型：新模型一次上来可能好几个，全探会打满上游并烧积分。
+PRECHECK_MAX_NEW = 3
+
+
+def _precheck_new_models() -> dict[str, Any]:
+    """R2.105：目录里**新出现**的模型各探一次，探不通的直接拉黑。
+
+    为什么需要：上游目录会带上下架的滞后——`hunyuan-2.0-thinking` 就在目录里
+    挂着、倍率还写着 0.04，实际推理必回 11102（R2.104 的根因）。这种模型进候选池
+    后要等一次真实请求失败才会被发现，用户先吃了一次错误。提前探一发就没事了。
+
+    成本控制：
+    - **只探「从没见过」的模型**，见过的一律不重复探（seen 记在配置里，跨重启有效）；
+    - 每次最多 PRECHECK_MAX_NEW 个，其余留到下一轮（每轮都跑，慢慢消化）；
+    - prompt 用最短的（probe.LIVE_PROMPT + max_tokens=1），单次成本接近 0。
+
+    探活结果的处理：
+    - 通 → 记进 seen，正常参与调度；
+    - `dead_model`（上游说没这个模型）→ 写 dead_models（R2.104 同一张表），
+      并在本函数的状态里留痕；
+    - 其它失败（额度/凭据/超时）→ **不拉黑**，也**不记 seen**，下一轮再试。
+      这类失败不是模型本身的问题，拉黑会误伤（今天配额用完，明天还能用）。
+    """
+    import time as _t
+
+    from . import probe as PROBE
+    from .app import router
+    from .scheduler import mark_dead_model
+    from . import router as router_mod
+    from .workbuddy_upstream import catalog
+
+    cfg = router.load_config()
+    state = cfg.get(PRECHECK_KEY)
+    if not isinstance(state, dict):
+        state = {}
+    seen = [str(x) for x in (state.get("seen") or [])]
+    seen_set = {s.lower() for s in seen}
+    dead_hist = state.get("dead") if isinstance(state.get("dead"), dict) else {}
+
+    disabled = {str(x) for x in (cfg.get("disabled_models") or [])}
+    already_dead = {(str(it.get("platform") or "").lower(), str(it.get("model") or ""))
+                    for it in (cfg.get("dead_models") or []) if isinstance(it, dict)}
+
+    # 只考虑 chat 类、未禁用、未拉黑的模型
+    pool: list[dict] = []
+    for m in catalog():
+        if (m.get("kind") or "chat") != "chat":
+            continue
+        mid = str(m.get("model_name") or "")
+        if not mid or mid in disabled:
+            continue
+        if ("workbuddy", mid) in already_dead or ("", mid) in already_dead:
+            continue
+        if mid.lower() in seen_set:
+            continue
+        pool.append(m)
+
+    if not pool:
+        # 没有新模型也要把首轮 seen 补上（否则每次都把所有模型当「新」）
+        if state.get("checked_at") is None:
+            cfg[PRECHECK_KEY] = {"seen": sorted({str(m.get("model_name")) for m in catalog()}),
+                                 "dead": dead_hist, "checked_at": _t.time()}
+            router.save_config(cfg)
+        return {"ok": True, "new": 0, "probed": 0, "dead": 0}
+
+    # 首轮（从没预检过）不探全部历史模型——那等于把整个目录探一遍，很贵。
+    # 首轮只把现有目录记进 seen 当作基线，从下一轮新增开始探。
+    if state.get("checked_at") is None:
+        cfg[PRECHECK_KEY] = {
+            "seen": sorted({str(m.get("model_name") or "") for m in catalog()
+                            if m.get("model_name")}),
+            "dead": dead_hist,
+            "checked_at": _t.time(),
+        }
+        router.save_config(cfg)
+        return {"ok": True, "new": 0, "probed": 0, "dead": 0, "baseline": True,
+                "reason": "首轮只建基线，不探历史模型"}
+
+    from .admin import _accounts_for_switch
+
+    probed = 0
+    killed = 0
+    details: list[dict] = []
+    for m in pool[:PRECHECK_MAX_NEW]:
+        mid = str(m.get("model_name") or "")
+        labels = _accounts_for_switch("workbuddy", "low")
+        if not labels:
+            details.append({"model": mid, "ok": False, "reason": "没有可用账号"})
+            break
+        r = PROBE.run_liveness(labels[0], mid)
+        probed += 1
+        if r.get("ok"):
+            seen_set.add(mid.lower())
+            seen.append(mid)
+            details.append({"model": mid, "ok": True})
+            continue
+        if r.get("kind") == PROBE.LIVE_DEAD_MODEL:
+            try:
+                mark_dead_model(router_mod.Candidate(
+                    account_label=labels[0], platform="workbuddy", model_name=mid,
+                    public_name=None, balance=None, balance_unit=None, auth_status="ok",
+                    is_free=None, price_factor=m.get("credits_factor"),
+                    promotion_until=None, tools=True, image=False,
+                    context_window=None, price_fetched_at=None,
+                ), str(r.get("error") or ""))
+                dead_hist[mid] = {"at": _t.time(), "reason": str(r.get("error") or "")[:200]}
+                killed += 1
+            except Exception:
+                pass
+        # 其它失败：不记 seen（下轮再试）、不拉黑
+        details.append({"model": mid, "ok": False,
+                        "kind": r.get("kind"), "reason": str(r.get("error") or "")[:120]})
+
+    cfg = router.load_config()
+    cfg[PRECHECK_KEY] = {
+        "seen": sorted(set(seen)),
+        "dead": dead_hist,
+        "checked_at": _t.time(),
+    }
+    router.save_config(cfg)
+    if killed:
+        try:
+            from .store import store
+            store.log_schedule(
+                "precheck",
+                f"目录预检：新模型 {len(details)} 个，其中 {killed} 个上游已下架已自动拉黑",
+                "warn",
+            )
+        except Exception:
+            pass
+    return {"ok": True, "new": len(pool), "probed": probed, "dead": killed,
+            "details": details}
 
 
 def _refresh_free_pool() -> dict[str, Any]:

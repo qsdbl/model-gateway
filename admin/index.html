@@ -2284,11 +2284,41 @@ function paintModels(){
 
 async function switchModel(x){
   try{
+    /* R2.105：切之前先探一发（用户诉求：「切模型之前是不是应该测试一下是否可用」）。
+       后端 switchcheck 会用最小化请求（max_tokens=1）探目标模型；探不通就按
+       切换列表的倍率顺序往下找第一个能用的，前端拿到结果再写置顶键。
+       为什么要先探：不探的话切到坏模型后用户只看到「自定义模型出现错误」，
+       还得自己再切回来——而坏法有好几种（额度用完 / 凭据失效 / 上游下架），
+       报错文案完全不同，用户分不清该等、该重新扫码、还是该换模型。 */
+    const want=x.model_name;
+    let target=want, liveNote="";
+    try{
+      const chk=await postJSON("models/switchcheck",{model:want,mode:M.mode,max_try:4});
+      if(chk && chk.target){
+        target=chk.target;
+        if(!chk.all_ok){
+          const first=(chk.skipped&&chk.skipped[0])||{};
+          const why=first.reason?`${first.reason}`:"不可用";
+          liveNote=`（${modelDisp(want,x)} ${why}，已自动切到 ${modelDisp(chk.target,chk.target_meta||{})}）`;
+        }
+      }else if(chk && chk.target===null){
+        /* 一个都没探通：不写配置，如实告诉用户试过哪些、为什么都不行。
+           绝不静默切过去——那等于把用户推进一个已知会报错的状态。 */
+        const list=(chk.skipped||[]).map(s=>`${modelDisp(s.model,s)}：${s.reason}`).join("；");
+        toast(`切换已取消 —— ${chk.reason||"候选模型均不可用"}${list?"（"+list+"）":""}`);
+        return;
+      }
+    }catch(e){
+      /* 探活接口本身出错（网络/500）不该阻断切换：老行为是直接切，
+         这里保持兼容，只是不承诺可用性。 */
+      console.warn("switchcheck failed", e);
+    }
     // R2.51：写当前档位的置顶键（manual_model_low / manual_model_high），另一档不动。
     // 并顺手清掉 P15 旧锁——旧锁完全绕过自动调度，且调度页看不见也清不掉。
     const key=M.mode==="high"?"manual_model_high":"manual_model_low";
-    await postJSON("schedule",{[key]:x.model_name, clear_legacy_lock:true});
-    toast("已置顶 "+modelDisp(x.model_name,x)+"（仅 "+M.mode.toUpperCase()+" 生效，不可用时自动回落）");
+    await postJSON("schedule",{[key]:target, clear_legacy_lock:true});
+    const tMeta=target===want?x:{model_name:target};
+    toast("已置顶 "+modelDisp(target,tMeta)+liveNote+"（仅 "+M.mode.toUpperCase()+" 生效，不可用时自动回落）");
     await refreshChip();
     // 重绘带上账号/最近调度/不可用原因，否则「没有可用账号」卡片会消失。
     try{

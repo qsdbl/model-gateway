@@ -169,11 +169,19 @@ def _pool_health(est_tokens: int | None = None, st=None) -> dict[str, Any]:
     # 基准池里所有带真免费模型的账号都算容量，哪怕它此刻正在冷却——
     # 这样 1 个账号冷却时就显示 1/2，用户一眼看出「少了一个」，而不是骗人的 1/1。
     base_free_accounts: set[str] = set()
+    base_free_models: set[str] = set()
     for c in base_pool:
         if c.model_name in catalog_free and c.est_cost is not None and c.est_cost <= 0:
             base_free_accounts.add(c.account_label)
+            base_free_models.add(c.model_name)
+    # R2.103：模型种类数也必须取自基准池，不能取当前池的 truly_free_models。
+    # 全部免费账号冷却时当前池一个组合都没有 → truly_free_models 为空 →
+    # 旧式 len(truly_free_models)=0 会把分母也塌成 0，页面显示「0/0」；
+    # 但「池子本来有多少」应由基准池回答（R2.49 设计本意），所以 0 个可用
+    # 免费组合时仍显示 0/4，让人一眼看出「4 个都在冷却」而不是「根本没有池」。
     # 至少不能小于当前可用账号数（防 base_pool monkeypatch/异常时倒挂）
-    capacity = len(truly_free_models) * max(len(base_free_accounts), len(free_accounts))
+    model_kinds = base_free_models or set(truly_free_models)
+    capacity = len(model_kinds) * max(len(base_free_accounts), len(free_accounts))
 
     return {
         "est_tokens": probe,

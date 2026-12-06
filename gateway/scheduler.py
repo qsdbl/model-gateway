@@ -451,30 +451,45 @@ def _is_free_pool(c: Candidate) -> bool:
 
 
 def _tier(c: Candidate) -> int:
-    """本次请求的**免费池档位**（R1.5 统一口径）。
+    """本次请求的**免费池档位**（R1.5 口径 + R2.101 付费档修正）。
 
-    与旧版的区别：旧版「本次 est_cost<=0 即免费档」会把短请求免扣的付费模型
-    （space-bunny 等）误标成免费。现在免费档 = 官方免费池成员，且这次确实不扣费；
-    付费模型即使这次 est_cost=0 也归付费档（但排序时仍按 est_cost 升序，
-    极短请求下它仍是付费档里最便宜的，省钱效果保留——用户已拍板）。
+    免费档 = 官方免费池成员，且本次确实不扣费（est_cost<=0）。这个判据不动——
+    daily_cap 的免费放行、free_first、免费恢复盖过付费全靠它（红线）。
 
-    返回值仍是 TIER_FREE / TIER_PAID / TIER_UNKNOWN，排序逻辑不用改。
+    R2.101：付费档不再因「没有定价曲线 est_cost=None」掉到 UNKNOWN 档。
+    只要目录标了倍率（credits_factor 非 None），它就是一个**已知付费模型**，
+    该进付费档按倍率排序——否则倍率 0.08 的 minimax-m3.1-flash 会因没观测
+    曲线被排到倍率 0.35 的 minimax-m4 后面（长请求上 est_cost 外推还会失真）。
+    只有倍率和 est_cost 都没有的真·未知模型才留 UNKNOWN 档排最后。
     """
-    if c.est_cost is None:
-        return TIER_UNKNOWN
-    # 官方免费池成员 + 本次不扣费 → 免费档；其余（含短请求免扣的付费模型）→ 付费档
-    if _is_free_pool(c) and c.est_cost <= 0:
+    if _is_free_pool(c) and c.est_cost is not None and c.est_cost <= 0:
         return TIER_FREE
-    return TIER_PAID
+    if c.est_cost is not None or c.price_factor is not None:
+        return TIER_PAID
+    return TIER_UNKNOWN
 
 
-def _cost_key(c: Candidate) -> float:
-    """排序用的「价格」：本次预计扣费优先，否则目录倍率。"""
-    if c.est_cost is not None:
-        return float(c.est_cost)
-    if c.price_factor is not None:
-        return float(c.price_factor)
-    return 9.99
+def _cost_key(c: Candidate) -> tuple[float, float]:
+    """排序用的「价格键」（R2.101：倍率为主 + 本次扣费细分）。
+
+    用户拍板（R2.94 口径 + R2.101 修正）：付费档「谁更便宜」按**官方标称倍率**
+    credits_factor 排，稳定可预测；同倍率内再用本次预计扣费 est_cost 细分
+    （同一倍率多个模型时挑真正便宜的那个）。
+
+    为什么不再让 est_cost 当主键：定价曲线按 token 长度外推，长请求上会失真——
+    线上 11:05:48 实测 est_cost 把倍率 0.03 的 hy4flash 估成 1.89，
+    倍率 0.08 的 glm-5.3-flash 估成 1.22，结果 0.03 反而排 0.08 后面。
+    倍率才是官方稳定的费率标识。
+
+    返回 (倍率, est_cost)：倍率升序、同倍率按 est_cost 升序。
+    - 倍率缺失（None）：给大值 9.99，排所有已知倍率模型之后。
+    - est_cost 缺失（同倍率内）：也给大值 9.99——「不知道这次多少钱」不能排在
+      已知便宜的前面（P41 老原则：不知道价格的不先上）。同倍率有观测曲线的
+      模型优先，无曲线的排该倍率组末尾。
+    """
+    factor = float(c.price_factor) if c.price_factor is not None else 9.99
+    cost = float(c.est_cost) if c.est_cost is not None else 9.99
+    return (factor, cost)
 
 
 def build_plan(
@@ -789,7 +804,8 @@ def build_plan(
             notes.append("本会话亲和：未用，" + aff_desc
                          + " 被免费池盖过（免费池恢复，切回免费模型）")
         elif aff_in_pool and ordered:
-            aff_cost = min((_cost_key(c) for c in pool2 if _aff_hit(c)), default=9.99)
+            aff_cost = min((_cost_key(c) for c in pool2 if _aff_hit(c)),
+                           default=(9.99, 9.99))  # R2.101：_cost_key 现返回 (倍率, 扣费) 元组
             if _cost_key(ordered[0]) < aff_cost:
                 notes.append("本会话亲和：未用，" + aff_desc
                              + " 被更低倍率盖过（付费池按倍率从低到高，省钱优先）")

@@ -189,9 +189,20 @@ def _free_pool_overview(*, trigger_account: str, trigger_model: str,
         until = float((cd or {}).get("until_at") or 0) or None
 
         enabled = row_db.get("enabled")
+        auth_status = str(row_db.get("auth_status") or "")
         status, fg, bg, fill, track, pct, detail = (
             "正常", "#0F6E56", "#E1F5EE", "#0F6E56", "#E1F5EE", 100, "")
-        if enabled is not None and not enabled:
+        muted = False   # R2.102：授权失效走「整体偏灰 + 标签说明」，区别于额度失效的红
+        # R2.102：授权失效必须先看 auth_status 字段——旧版只认 cooldown reason 里的
+        # 「凭据/401」字样，账号 auth_status=expired 但 cooldown 只写了 6004（或没有）
+        # 时会被误判成「正常/可用」，和好账号一个绿底样式。凭据失效优先级最高
+        # （与 scheduler 口径一致：凭据失效 > 停用 > 额度用完）。
+        if auth_status == "expired" or "凭据" in reason or "401" in reason:
+            status, fg, bg, fill, track, pct = (
+                "授权失效", "#6B7280", "#F3F4F6", "#9CA3AF", "#E5E7EB", 0)
+            detail = "需重新扫码授权"
+            muted = True
+        elif enabled is not None and not enabled:
             status, fg, bg, fill, track, pct = (
                 "失效", "#A32D2D", "#FEE2E2", "#A32D2D", "#FEE2E2", 0)
             detail = "后台已停用"
@@ -199,10 +210,6 @@ def _free_pool_overview(*, trigger_account: str, trigger_model: str,
             status, fg, bg, fill, track, pct = (
                 "失效", "#A32D2D", "#FEE2E2", "#A32D2D", "#FEE2E2", 0)
             detail = "免费额度用完"
-        elif "凭据" in reason or "401" in reason:
-            status, fg, bg, fill, track, pct = (
-                "失效", "#A32D2D", "#FEE2E2", "#A32D2D", "#FEE2E2", 0)
-            detail = "授权失效"
         elif "临时禁用" in reason:
             status, fg, bg, fill, track, pct = (
                 "失效", "#A32D2D", "#FEE2E2", "#A32D2D", "#FEE2E2", 0)
@@ -266,16 +273,19 @@ def _free_pool_overview(*, trigger_account: str, trigger_model: str,
         name_text = f"★ {display_label(label)}" if is_trigger else display_label(label)
         badge_text = f"{status} · 本次触发" if is_trigger else status
         built.append((label, (
-            "WorkBuddy", name_text, badge_text, fg, bg, metrics, bars),
+            "WorkBuddy", name_text, badge_text, fg, bg, metrics, bars,
+            "muted" if muted else ""),  # 第8位 style_hint：授权失效整体偏灰
             status, points_sort, is_trigger))
 
     # 两组：上=已失效，下=未失效（含临时冷却）。组内按积分降序，未知积分排最后；
     # 本次触发账号单独置顶，不参与积分排序——这是这封邮件的存在理由。
-    failed = [x for x in built if x[2] == "失效"]
+    # R2.102：授权失效（灰色）与额度/停用失效（红色）都归到「已失效」组，
+    # 组内靠徽章文案和灰化样式区分原因；绿底正常/琥珀冷却留在「未失效」组。
+    failed = [x for x in built if str(x[2]).endswith("失效")]
     trigger_rows = [x for x in failed if x[4]]
     failed_rest = [x for x in failed if not x[4]]
     failed_rest.sort(key=lambda x: (-x[3], x[0]))
-    others = [x for x in built if x[2] != "失效"]
+    others = [x for x in built if not str(x[2]).endswith("失效")]
     others.sort(key=lambda x: (-x[3], x[0]))
 
     def section(text: str) -> tuple:
@@ -528,7 +538,10 @@ def note_free_exhausted(*, account: str, model: str, platform: str | None = None
             f"时段额度用完 ｜ {reset_text + ' 重置' if reset_text else '重置时间未知'} ｜ 积分未知",
             [("免费池", 0, "#A32D2D", "#FEE2E2", "失效")],
         )]
-    invalid = sum(1 for r in overview if str(r[2]).startswith("失效"))
+    # R2.102：「失效」「失效 · 本次触发」「授权失效」都算失效；
+    # 用 in 而非 startswith/endswith——徽章可能带「· 本次触发」后缀。
+    invalid = sum(1 for r in overview
+                  if not (len(r) > 7 and r[7] == "section") and "失效" in str(r[2]))
     cooling = sum(1 for r in overview if str(r[2]) == "冷却中")
     pool_text = f"{ok_count}/{total_count} 可用" if total_count else "未知"
 
@@ -551,8 +564,8 @@ def note_free_exhausted(*, account: str, model: str, platform: str | None = None
     ]
     text = "\n".join(text_lines)
     footnote = (
-        "颜色：绿=可用，红=免费额度失效/授权失效/停用，黄=冷却中；"
-        "条形只表示当前状态，不表示剩余额度百分比。"
+        "颜色：绿=可用，红=免费额度用完/停用，黄=冷却中，灰=授权失效（需重新扫码，"
+        "整行灰化区别于红色额度问题）；条形只表示当前状态，不表示剩余额度百分比。"
         "本邮件只列真正提供官方免费模型的账号（与网关页面「免费池」同源，"
         "Qoder 无官方免费模型不纳入）；积分为最近快照或账面值，不同平台不合并。"
         "这里说的是「这个账号」的时段额度用完，不是整个免费池耗尽——其余账号仍可继续。"

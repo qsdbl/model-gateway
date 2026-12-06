@@ -142,7 +142,7 @@ def _esc(value: str) -> str:
     )
 
 
-# ── 版式：整段照抄签到日报 daily_report.py::build_email_html ──
+# ── 版式：整段照抄签到日报 /opt/qoder-signin/daily_report.py::build_email_html ──
 # 为什么这次是「抄」而不是「照着做」：之前两版都是我自己另起一套（table 布局、
 # 灰底页、kicker 小标签），在真实收件箱里和签到日报并排一看就不一样。既然那封
 # 用户天天看、认可，就把它那 6 个数值级别的东西原样搬过来：
@@ -254,11 +254,18 @@ def card_html(
                 continue
             chip, name, badge_txt, b_fg, b_bg, metrics = row[:6]
             bars = row[6] if len(row) > 6 and isinstance(row[6], (list, tuple)) else []
-            chip_bg, chip_fg = ((("#E6F1FB", "#185FA5") if chip == "WorkBuddy"
-                                 else ("#EEEDFE", "#534AB7")))
+            # R2.102：style_hint="muted"（第8位）= 授权失效账号——整行偏灰、条形也灰，
+            # 与红底「额度用完」一眼区分：灰=要你去扫码，红=额度暂时没了等重置。
+            is_muted = len(row) > 7 and row[7] == "muted"
+            chip_bg, chip_fg = ((("#F3F4F6", "#6B7280") if is_muted else
+                                 (("#E6F1FB", "#185FA5") if chip == "WorkBuddy"
+                                  else ("#EEEDFE", "#534AB7"))))
+            name_color = "#6B7280" if is_muted else "#111827"
             bars_html = ""
             for bar in bars:
                 bar_label, pct, fill, track, value_text = bar[:5]
+                if is_muted:
+                    fill, track = "#9CA3AF", "#E5E7EB"
                 try:
                     pct_i = max(0, min(100, int(round(float(pct)))))
                 except (TypeError, ValueError):
@@ -281,13 +288,14 @@ def card_html(
                 f'<div style="font-size:12px;color:#6b7280;margin-top:6px;line-height:1.7;">'
                 f'{_esc(metrics)}</div>' if metrics else ""
             )
+            row_bg = "background:#FAFAFA;" if is_muted else ""
             detail += (
-                '<div style="padding:14px 0;border-bottom:1px solid #f3f4f6;">'
+                f'<div style="padding:14px 0;border-bottom:1px solid #f3f4f6;{row_bg}">'
                 '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">'
                 '<div style="min-width:0;">'
                 f'<span style="display:inline-block;padding:1px 8px;border-radius:4px;font-size:11px;'
                 f'font-weight:600;background:{chip_bg};color:{chip_fg};margin-right:6px;">{_esc(chip)}</span>'
-                f'<span style="font-size:14px;font-weight:600;color:#111827;word-break:break-all;">'
+                f'<span style="font-size:14px;font-weight:600;color:{name_color};word-break:break-all;">'
                 f'{_esc(name)}</span>'
                 '</div>'
                 f'<span style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;'

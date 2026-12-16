@@ -502,6 +502,7 @@ def build_plan(
     mode: str = "low",
     affinity_label: str | None = None,
     affinity_pair: tuple[str, str] | None = None,
+    account_pin: tuple[str, str] | None = None,
 ) -> Plan:
     """构造一个有序的候选计划。
 
@@ -659,7 +660,22 @@ def build_plan(
     # model_name 可能仅大小写不同，精确匹配会让「置顶成功却静默失效」。
     def _same_model(a: str | None, b: str | None) -> bool:
         return bool(a and b and str(a).lower() == str(b).lower())
-    if manual_model:
+    # R2.106：HIGH 档「模型→账号」固定（account_pin，只 high 会传进来）。
+    # 语义=优先回落：绑定 (model, account) 时置顶该模型并在同模型账号里优先花
+    # 这个账号；该账号不可用（冷却/额度/余额/凭据）时它本就不在 capable 里，
+    # pinned_cands 里其余账号自然顶上 → 自动回落，不硬锁死、不报错停服。
+    # 比 manual_model 更具体（含账号），故优先于它；low 档不传 account_pin，不受影响。
+    if account_pin:
+        pin_model, pin_account = account_pin
+        hit = next((c for c in capable if _same_model(c.model_name, pin_model)), None)
+        if hit:
+            # 用候选里的真实 id，保证下面 pinned_cands 分组与排序都命中。
+            pinned_model = hit.model_name
+            notes.append(f"账号固定 {pin_model}@{pin_account}"
+                         f"（置顶该模型，优先该账号；不可用自动回落）")
+        else:
+            notes.append(f"账号固定的 {pin_model} 当前不可用，按自动顺序")
+    elif manual_model:
         hit = next((c for c in capable if _same_model(c.model_name, manual_model)), None)
         if hit:
             # 用候选里的真实 id，保证下面 pinned_cands 分组与排序都命中。
@@ -760,6 +776,11 @@ def build_plan(
             # 不按成本排——high 是「指定能力强模型」，便宜不该盖过用户指定的优先级。
             return (
                 model_rank,
+                # R2.106：账号固定（high 档）优先——绑定 (model, account) 排最前，
+                # 先花这个账号的积分；该账号不在候选池里时其余同模型账号自然顶上
+                # （优先回落，不硬锁死）。没配 pin 时本位恒 1，不改变原排序。
+                0 if (account_pin and _same_model(c.model_name, account_pin[0])
+                      and c.account_label == account_pin[1]) else 1,
                 # R2.72：亲和组合锁在 model_rank 之后的最高位（置顶/禁用之后）。
                 0 if _aff_hit(c) else 1,
                 rotations.get(f"{c.model_name}|{c.account_label}", 0),

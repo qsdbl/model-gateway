@@ -194,6 +194,13 @@ class Router:
             # 没写新键时回退到它，写新键后不再受它影响，避免老用户配置失效。
             "manual_model_low": None,
             "manual_model_high": None,
+            # R2.106：HIGH 档「模型→账号」固定（只做 high）。
+            # 结构：{"model": str, "account": str} | None。
+            # 语义=优先回落：命中时把该 (model, account) 置顶优先用、只花这个账号的积分；
+            # 该账号不可用（冷却/额度用完/余额不足/凭据失效）时自然回落到其他账号，
+            # 不硬锁死。与 manual_model_high 独立：置顶模型只管「哪个模型」，
+            # 本键管「这个模型的哪个账号先花」。
+            "account_pin_high": None,
             # R1 双模式
             "profiles": {
                 "low": dict(self._LOW_PROFILE),
@@ -261,6 +268,11 @@ class Router:
         # R2.104：老配置文件没有 dead_models → 补空列表，避免下游 .get 出 None。
         if not isinstance(default.get("dead_models"), list):
             default["dead_models"] = []
+        # R2.106：老配置文件没有 account_pin_high → 补 None，兼容升级。
+        _pin = default.get("account_pin_high")
+        if _pin is not None and not (isinstance(_pin, dict)
+                                     and _pin.get("model") and _pin.get("account")):
+            default["account_pin_high"] = None
         return default
 
     def mode_config(self, cfg: dict[str, Any] | None = None, mode: str = "low") -> dict[str, Any]:

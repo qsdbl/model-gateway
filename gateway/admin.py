@@ -1254,7 +1254,8 @@ async def api_models(request: Request) -> dict:
                 "recent_schedule": recent,
                 "mode": mode,
                 "enabled_models": _enabled_model_items(mode),
-                "manual_model": _current_manual_model(mode)}
+                "manual_model": _current_manual_model(mode),
+                "account_pin": _account_pin_view(mode)}
     import time
     # P48：这里原来用 effective_model()（P15 手动锁/默认值），和接入页的
     # _active_upstream_model()（问调度器实际会选谁）口径不同 —— 同一个"当前模型"
@@ -1293,7 +1294,8 @@ async def api_models(request: Request) -> dict:
         return {"items": items, "active_account": active_acc,
                 "blocked": blocked, "recent_schedule": recent,
                 "mode": mode, "enabled_models": _enabled_model_items(mode),
-                "manual_model": _current_manual_model(mode)}
+                "manual_model": _current_manual_model(mode),
+                "account_pin": _account_pin_view(mode)}
     items = []
     # R2.69：DB 分支（mock / 目录暂时拉不到时）原先 display_name 硬填 model_name，
     # 把 models 表 raw 里已存的真实显示名盖掉——模型 tab 就露出 hunyuan-chat 而不是
@@ -1336,7 +1338,8 @@ async def api_models(request: Request) -> dict:
             "recent_schedule": recent,
             "mode": mode,
             "enabled_models": _enabled_model_items(mode),
-            "manual_model": _current_manual_model(mode)}
+            "manual_model": _current_manual_model(mode),
+            "account_pin": _account_pin_view(mode)}
 
 
 def _temp_disabled_models() -> list[dict]:
@@ -1749,6 +1752,20 @@ def _current_manual_model(mode: str = "low") -> str | None:
         return _manual_model_for(router.load_config(), mode)
     except Exception:
         return None
+
+
+def _account_pin_view(mode: str = "high") -> dict | None:
+    """R2.106：某档位当前「模型→账号」固定。只 high 有值，low 恒 None。
+
+    与 app.build_plan 同口径读 account_pin_high。结构 {"model","account"}，
+    非法/老配置一律返回 None，前端据此渲染「自动调度（默认）」。
+    """
+    if mode != "high":
+        return None
+    pin = router.load_config().get("account_pin_high")
+    if isinstance(pin, dict) and pin.get("model") and pin.get("account"):
+        return {"model": str(pin["model"]), "account": str(pin["account"])}
+    return None
 
 
 @admin.get("/free-forecast")
@@ -2189,6 +2206,32 @@ async def api_save_schedule(request: Request) -> dict:
         # R2.54：high 清单含 Qoder 模型，校验时放开 Qoder 目录。
         _set_manual("manual_model_high", body["manual_model_high"], allow_qoder=True)
         cfg["manual_model"] = None
+    if "account_pin_high" in body:
+        # R2.106：HIGH 档「模型→账号」固定。只 high，low 不读写。
+        # None / 空 = 清除绑定，恢复默认自动调度。
+        raw = body["account_pin_high"]
+        if raw is None or (isinstance(raw, dict)
+                           and not (str(raw.get("model") or "").strip()
+                                    and str(raw.get("account") or "").strip())):
+            cfg["account_pin_high"] = None
+        elif isinstance(raw, dict):
+            mid = _validate_model_id(str(raw["model"]).strip(), allow_qoder=True)
+            account = str(raw["account"]).strip()
+            # 账号必须在真实凭据池里（WB + Qoder），避免写个旧账号/错别字导致
+            # 绑定永远不命中。口径与 dispatch temp 的账号枚举一致。
+            known: set[str] = set()
+            try:
+                from .workbuddy_upstream import known_accounts as wb_accounts
+                from . import qoder_upstream as qu
+                known |= set(wb_accounts().keys())
+                known |= set(qu.known_accounts().keys())
+            except Exception:
+                pass
+            if known and account not in known:
+                raise HTTPException(status_code=400, detail=f"unknown account: {account}")
+            cfg["account_pin_high"] = {"model": mid, "account": account}
+        else:
+            raise HTTPException(status_code=400, detail="account_pin_high must be object|null")
     if body.get("clear_legacy_lock"):
         # 清掉 P15 遗留的「完全手动锁」——它会让整个自动调度失效。
         from . import modelstate

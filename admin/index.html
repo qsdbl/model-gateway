@@ -231,6 +231,17 @@ h1{font-size:22px;line-height:28px;font-weight:700;letter-spacing:.35px}
 .enchip.active{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent)}
 .enchip .enrank{font-size:10px;font-weight:700;color:var(--label-3)}
 .enchip .enname{font-weight:600}
+/* R2.106：已启用模型 chip 改成 span 容器，内部「切换模型」区继承原按钮样式。 */
+.enchip-main{display:inline-flex;align-items:center;gap:6px;font:inherit;font-size:12px;cursor:pointer;
+  padding:0;border:0;background:transparent;color:inherit;line-height:1.2}
+.pinradio{display:inline-flex;align-items:center;gap:5px;margin-right:16px;font:inherit;font-size:13px;cursor:pointer}
+.pinselect{width:100%;font:inherit;font-size:13px;padding:8px 10px;border:1px solid var(--line);
+  border-radius:8px;background:var(--bg);color:var(--fg)}
+/* R2.106：已启用模型 chip 内嵌「设置账号绑定」按钮 + 绑定标记。 */
+.enchip .engear{margin-left:2px;padding:1px 5px;border-radius:6px;border:1px solid var(--line);
+  background:transparent;color:var(--label-3);font-size:11px;line-height:1.4;cursor:pointer}
+.enchip .engear:hover{border-color:var(--accent);color:var(--accent)}
+.enchip .enpin{font-size:10px;color:var(--accent);font-weight:700}
 /* R2.47：最近调度「同一模型多个账号」的 chip 列表。
    flex-wrap 天然响应式：宽屏一行放多个、手机端自动换行，不需要 JS 算列数。
    每个 chip 自带「掩码名 · N 次 · 最近 HH:MM:SS」，和信息密度一致。 */
@@ -1866,7 +1877,7 @@ async function load(p){
     d=await getJSON(path);
   }
   catch(e){ if(e.auth) return; body.innerHTML='<div class="empty">加载失败：'+esc(e.message)+'</div>'; return; }
-  if(p==="models") renderModels(d.items||d, d.active_account||null, d.recent_schedule||null, d.blocked||null, d.manual_model||null, d.mode||M.mode, d.enabled_models||[]);
+  if(p==="models") renderModels(d.items||d, d.active_account||null, d.recent_schedule||null, d.blocked||null, d.manual_model||null, d.mode||M.mode, d.enabled_models||[], d.account_pin||null);
   else if(p==="accounts") renderAccounts(d);
   else if(p==="requests"){
     // P48：切换历史单独取（折叠后的段），失败不影响请求列表本身
@@ -1889,7 +1900,7 @@ async function load(p){
    recommended=false 的模型（如 hunyuan-chat/Hunyuan-Turbos），但调度器根本不看这个标记、
    照样会调用它。用户看到账号 tab 在用、模型 tab 却找不到，很合理地质疑「是不是藏起来了」。
    默认全量可见；「常用」保留为可手动切回的精简视图。 */
-const M={q:"",scope:"all",mode:"low",open:new Set(),items:[],active:null,activeAcc:null,blocked:null,manualModel:null,recentSchedule:null,enabledModels:[]};
+const M={q:"",scope:"all",mode:"low",open:new Set(),items:[],active:null,activeAcc:null,blocked:null,manualModel:null,recentSchedule:null,enabledModels:[],accountPin:null};
 
 function groupOf(x){
   if(x.kind&&x.kind!=="chat") return "gen";
@@ -1922,9 +1933,11 @@ function defaultOpen(scope){
   return ["free","low","mid","high","unpriced","gen"];
 }
 
-function renderModels(items,activeAcc,recentSchedule,blocked,manualModel,mode,enabledModels){
+function renderModels(items,activeAcc,recentSchedule,blocked,manualModel,mode,enabledModels,accountPin){
   const body=document.getElementById("body");
   M.items=items||[];
+  // R2.106：HIGH 档「模型→账号」固定，供「已启用模型」区设置按钮渲染绑定标记。
+  M.accountPin=accountPin||null;
   // R2.61：路由页本档勾启用的模型清单（按配置顺序），high 页单独一块展示
   M.enabledModels=enabledModels||[];
   // R2.51：low / high 档位切换；high 不显示免费池。
@@ -1984,7 +1997,7 @@ function renderModels(items,activeAcc,recentSchedule,blocked,manualModel,mode,en
       if(d){
         M.items=d.items||[]; M.activeAcc=d.active_account||null;
         M.blocked=d.blocked||null; M.recentSchedule=d.recent_schedule||null;
-        M.enabledModels=d.enabled_models||[];
+        M.enabledModels=d.enabled_models||[]; M.accountPin=d.account_pin||null;
         M.active=M.items.find(i=>i.active)||null;
         paintModels(); paintEnabledBar();
       }
@@ -2107,16 +2120,98 @@ function paintEnabledBar(){
     const free=m.is_free_pool?'<span class="pill ok">免费</span>':"";
     const badge=platBadge(m.platform);
     const enDisp=modelDisp(m.model_name,m);
-    return `<button type="button" class="enchip${active?" active":""}" data-enmodel="${esc(m.model_name)}" title="点击置顶到 ${esc(enDisp)}">`
-      +`<span class="enrank">#${m.rank}</span>${badge}<span class="enname">${esc(enDisp)}</span>${free}${active?'<span class="tick">✓</span>':""}</button>`;
+    // R2.106：该模型有账号绑定时出标记；设置按钮对每个模型常驻。
+    const pin=(M.accountPin&&String(M.accountPin.model).toLowerCase()===String(m.model_name).toLowerCase())
+      ? `<span class="enpin" title="已固定账号 ${esc(M.accountPin.account)}">🔒${esc(dispLabel(M.accountPin.account))}</span>` : "";
+    return `<span class="enchip${active?" active":""}">`
+      +`<button type="button" class="enchip-main" data-enmodel="${esc(m.model_name)}" title="点击置顶到 ${esc(enDisp)}">`
+      +`<span class="enrank">#${m.rank}</span>${badge}<span class="enname">${esc(enDisp)}</span>${free}${active?'<span class="tick">✓</span>':""}</button>`
+      +pin+`<button type="button" class="engear" data-engear="${esc(m.model_name)}" title="设置账号绑定">⚙</button></span>`;
   }).join("");
-  bar.innerHTML=`<div class="group"><div class="ghead">路由页 HIGH 已启用模型 · ${M.enabledModels.length} 个（点击切换）</div><div class="card enbar">${rows}</div></div>`;
+  bar.innerHTML=`<div class="group"><div class="ghead">路由页 HIGH 已启用模型 · ${M.enabledModels.length} 个（点击切换 · ⚙ 设置账号）</div><div class="card enbar">${rows}</div></div>`;
   bar.querySelectorAll("[data-enmodel]").forEach(el=>el.onclick=async()=>{
     const mid=el.dataset.enmodel;
     const full=M.items.find(i=>String(i.model_name).toLowerCase()===String(mid).toLowerCase());
     if(full&&full.active){ toast("已经是当前模型"); return; }
     await switchModel(full||{model_name:mid,display_name:mid});
   });
+  // R2.106：设置按钮——停止冒泡，打开「账号绑定」弹窗。
+  bar.querySelectorAll("[data-engear]").forEach(el=>el.onclick=async e=>{
+    e.stopPropagation();
+    const mid=el.dataset.engear;
+    const full=M.enabledModels.find(i=>String(i.model_name).toLowerCase()===String(mid).toLowerCase())
+      ||{model_name:mid,platform:"workbuddy"};
+    await accountPinDialog(full);
+  });
+}
+
+/* R2.106：HIGH 档「模型→账号」绑定弹窗。
+   顶部写明当前默认规则（用户要求：把默认是怎么调度的写在弹窗里），
+   单选：自动调度（默认）/ 固定账号；固定时按该模型平台列账号（带余额/授权）。 */
+async function accountPinDialog(m){
+  const model=modelDisp(m.model_name,m);
+  const plat=(m.platform||"workbuddy").toLowerCase();
+  const platName=plat==="qoder"?"Qoder":"WorkBuddy";
+  // 取账号列表（复用 /accounts，按平台过滤）；失败时降级为空并提示。
+  let accts=[];
+  try{ const d=await getJSON("accounts"); accts=(d.items||[]).filter(a=>(a.platform||"").toLowerCase()===plat); }catch(e){}
+  const cur=M.accountPin&&String(M.accountPin.model).toLowerCase()===String(m.model_name).toLowerCase()
+    ? M.accountPin.account : null;
+  const ov=document.getElementById("overlay"), box=document.getElementById("alert");
+  box.classList.add("wide");
+  const bal=a=>{
+    if(a.balance==null) return "";
+    return " · 余额 "+num(a.balance)+(a.auth_status&&a.auth_status!=="ok"?" · "+esc(a.auth_status):"");
+  };
+  const opt=(a)=>`<option value="${esc(a.label)}"${cur===a.label?" selected":""}>`+
+    `${esc(dispLabel(a.label))}${bal(a)}</option>`;
+  box.innerHTML=`
+    <div class="head"><h2>账号绑定 · ${esc(model)}</h2>
+      <div class="msg">仅 HIGH 档生效。固定后优先消耗所选账号的积分；该账号不可用时自动回落到其他账号。</div></div>
+    <div class="pin-def" style="font-size:12px;line-height:1.7;color:var(--label-2);background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:10px 12px;margin-bottom:12px">
+      <b style="color:var(--fg)">当前默认规则（HIGH）</b><br>
+      · 按模型优先级选模型 → 同一模型在多个账号间轮转摊平 → 会话亲和把请求倾向锁在 (账号,模型)，遇到更闲的账号会被顶掉。<br>
+      · 一个账号积分用完/冷却后自动换下一个账号继续同一模型。<br>
+      · 未固定账号时，谁先花由轮转计数决定，不专门消耗某一个账号。
+    </div>
+    <div class="field">
+      <label>绑定方式</label>
+      <label class="pinradio"><input type="radio" name="pinmode" value="auto" ${cur?"":"checked"}> 自动调度（默认）</label>
+      <label class="pinradio"><input type="radio" name="pinmode" value="fixed" ${cur?"checked":""}> 固定账号</label>
+    </div>
+    <div class="field" id="pinAcctField" style="${cur?"":"display:none"}">
+      <label for="pinAcct">绑定账号（${esc(platName)}）</label>
+      <select id="pinAcct" class="pinselect" ${accts.length?"":"disabled"}>
+        ${accts.length?accts.map(opt).join(""):'<option value="">该平台暂无可用账号</option>'}
+      </select>
+      <div style="font-size:11px;color:var(--label-3);margin-top:4px">优先花这个账号的积分；它额度用完/冷却/失效时自动回落到同模型其他账号。</div>
+    </div>
+    <div class="acts">
+      <button type="button" data-act="cancel">取消</button>
+      <button type="button" data-act="ok" class="primary">保存</button>
+    </div>`;
+  const radios=box.querySelectorAll('input[name="pinmode"]');
+  const acctField=document.getElementById("pinAcctField");
+  const sync=()=>{ const fixed=box.querySelector('input[name="pinmode"]:checked')?.value==="fixed";
+    acctField.style.display=fixed?"":"none"; };
+  radios.forEach(r=>r.onchange=sync); sync();
+  const close=()=>{ ov.classList.remove("show"); box.innerHTML=""; box.classList.remove("wide"); };
+  box.querySelector('[data-act="cancel"]').onclick=close;
+  box.querySelector('[data-act="ok"]').onclick=async()=>{
+    const fixed=box.querySelector('input[name="pinmode"]:checked')?.value==="fixed";
+    if(fixed && !document.getElementById("pinAcct").value){ toast("请选一个账号"); return; }
+    const payload=fixed?{model:m.model_name,account:document.getElementById("pinAcct").value}:null;
+    close();
+    try{
+      await postJSON("schedule",{account_pin_high:payload});
+      M.accountPin=payload;
+      toast(payload?("已固定 "+model+" → "+dispLabel(payload.account)):"已恢复默认自动调度");
+      // 就地刷新「已启用模型」区，不整页重载。
+      const d=await getJSON("models?mode=high");
+      if(d){ M.enabledModels=d.enabled_models||[]; M.accountPin=d.account_pin||null; paintEnabledBar(); }
+    }catch(e){ toast("保存失败："+(e.message||"未知错误")); }
+  };
+  ov.classList.add("show");
 }
 
 function paintModels(){
@@ -2326,7 +2421,7 @@ async function switchModel(x){
       if(d){
         M.items=d.items||[]; M.activeAcc=d.active_account||null;
         M.blocked=d.blocked||null; M.recentSchedule=d.recent_schedule||null;
-        M.enabledModels=d.enabled_models||[];
+        M.enabledModels=d.enabled_models||[]; M.accountPin=d.account_pin||null;
         M.active=M.items.find(i=>i.active)||null;
         M.manualModel=d.manual_model||null;
         paintModels(); paintEnabledBar();
@@ -2350,7 +2445,7 @@ async function switchModel(x){
           if(d){
             M.items=d.items||[]; M.activeAcc=d.active_account||null;
             M.blocked=d.blocked||null; M.recentSchedule=d.recent_schedule||null;
-            M.enabledModels=d.enabled_models||[];
+            M.enabledModels=d.enabled_models||[]; M.accountPin=d.account_pin||null;
             M.active=M.items.find(i=>i.active)||null; paintModels(); paintEnabledBar();
           }
         }catch(e){ toast("恢复失败："+e.message); }
@@ -2412,7 +2507,7 @@ async function afterDispatchChange(){
     if(d){
       M.items=d.items||[]; M.activeAcc=d.active_account||null;
       M.blocked=d.blocked||null; M.recentSchedule=d.recent_schedule||null;
-      M.enabledModels=d.enabled_models||[];
+      M.enabledModels=d.enabled_models||[]; M.accountPin=d.account_pin||null;
       M.active=M.items.find(i=>i.active)||null; M.manualModel=d.manual_model||null;
       if(M.items.length){ paintModels(); paintEnabledBar(); }
     }
@@ -7617,7 +7712,7 @@ async function liveRefresh(){
         M.items=d.items||[]; M.activeAcc=d.active_account||null;
         M.blocked=d.blocked||null;
         M.recentSchedule=d.recent_schedule||null;
-        M.enabledModels=d.enabled_models||[];
+        M.enabledModels=d.enabled_models||[]; M.accountPin=d.account_pin||null;
         M.manualModel=d.manual_model||null;
         M.active=M.items.find(x=>x.active)||null;
         paintModels(); paintEnabledBar();

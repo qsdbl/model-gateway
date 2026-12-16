@@ -482,11 +482,19 @@ def build_plan(
                 aff_label = _aff.affinity_account()
         except Exception:
             pass
+    # R2.106：HIGH 档「模型→账号」固定（只做 high）。结构 {"model","account"}。
+    # 只 high 生效：low 档不读这个键，保持默认自动调度。
+    account_pin = None
+    if _mode == "high":
+        _pin = cfg.get("account_pin_high")
+        if isinstance(_pin, dict) and _pin.get("model") and _pin.get("account"):
+            account_pin = (str(_pin["model"]), str(_pin["account"]))
     # R1：mode 决定用哪套 profile（low=免费优先自动；high=指定强模型优先级）。
     return SCHED.build_plan(
         need_tools=need_tools, need_image=need_image, need_context=need_context,
         manual_model=manual, est_tokens=est_tokens,
         mode=_mode, affinity_label=aff_label, affinity_pair=aff_pair,
+        account_pin=account_pin,
     )
 
 

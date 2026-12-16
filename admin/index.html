@@ -3385,7 +3385,7 @@ async function modelBreakdownDialog(model,label,day,mbMetric){
     MB_CHART_ACCT=echarts.init(acctEl,th.dark?"dark":null);
     MB_CHART_ACCT.setOption({
       backgroundColor:"transparent",
-      /* R2.67：账号名遮挡——旧版 grid.left=74 是固定值，账号名（如 173****5814
+      /* R2.67：账号名遮挡——旧版 grid.left=74 是固定值，账号名（如 138****0000
          或带中文昵称）比 74px 宽时被左侧坐标标签裁掉。改 containLabel:true 让
          ECharts 按实际标签宽度自动预留左边距；标签再长也按 12 字符截断，完整名
          保留在 tooltip，保证「看得全 + 不遮挡」。 */
@@ -3532,16 +3532,13 @@ function uhOnScroll(){
 function uhShow(){ const b=document.getElementById("uhStickyBar"); if(b) b.classList.add("show"); UH.shown=true; }
 function uhHide(){ const b=document.getElementById("uhStickyBar"); if(b) b.classList.remove("show"); UH.shown=false; }
 
-/* P41：内部唯一键带平台前缀（qoder:153****3644），显示时去掉——
+/* P41：内部唯一键带平台前缀（qoder:138****0000），显示时去掉——
    左侧平台标签已经能区分，页面上再带前缀反而看不懂。 */
 /* 显示名映射：底层 label（凭据文件名/DB 唯一键/快照 key）保持不变，
-   只在展示层把 CLI username 换回旧日报里的手机号掩码，和签到系统
-   签到日报的 DISPLAY_NAME 同一套值。
-   账号 tab / 切换历史 / 请求列表都走这个函数，口径统一。 */
-/* R1.2：账号显示名唯一口径 —— 与 gateway/display.py 的 DISPLAY_ALIAS 保持同一张表。
-   主号必须显示手机号掩码，不能露出「主号」这种内部标签（用户已三次指出）。
-   改这里必须同步 gateway/display.py（README §14 有约定）。 */
-const DISP_ALIAS={"主号":"191****6051","nick9537004095":"191****6051","轻率的保罗":"134****7191"};
+   只在展示层把非掩码昵称换成示例掩码，账号 tab / 切换历史 / 请求列表统一。
+   下面是脱敏示例表（虚构昵称+占位掩码）；真实映射由部署方按自有账号填写，
+   后端 gateway/display.py 从环境变量 GATEWAY_DISPLAY_ALIAS 读同名表。 */
+const DISP_ALIAS={"primary":"138****0000","nick0000000001":"138****0000","示例昵称":"139****0000"};
 function dispLabel(l){
   const s=String(l||"").replace(/^qoder:/,"");
   if(DISP_ALIAS[s]) return DISP_ALIAS[s];
@@ -3565,9 +3562,9 @@ function modelDisp(id,row){
   const k=String(id||"");
   return (row&&row.display_name)||MODEL_NAMES[k]||k;
 }
-/* R2.46：凭据**文件名**的 stem 也是内部 label（主号.info / 轻率的保罗.qoder.json）。
+/* R2.46：凭据**文件名**的 stem 也是内部 label（primary.info / 示例昵称.qoder.json）。
    账号行标题早过了 dispLabel，但展开区「凭据→文件」直接显示 filename，
-   把内部 label 原样漏了出来——这是全项目最后一处可见的「主号」。
+   把内部 label 原样漏了出来——这是最后一处可能漏出内部 label 的地方。
    只映射第一个点之前的主干，扩展名（.info / .qoder.json）原样保留。 */
 function dispFile(name){
   const s=String(name||"");
@@ -4324,8 +4321,8 @@ function importDialog(opts){
         ov.classList.remove("show"); box.classList.remove("wide"); box.innerHTML="";
         // R2.39：扫的是已存在账号 → 提示「已更新登录状态」而非「已添加」。
         const acc=r.account||{};
-        // 账号名一律过 dispLabel：底层 label（如「主号」）是内部标签，
-        // 展示必须是手机号掩码，别把「主号」露出去。
+        // 账号名一律过 dispLabel：底层 label（如「primary」）是内部标签，
+        // 展示必须是手机号掩码，别把内部标签露出去。
         const shown=dispLabel(acc.label||"账号");
         // R2.41：导入后端会实测 token。没通过就别再说「已更新登录状态」——
         // 那会让用户以为修好了（假阳性），实际 token 还是旧的。
@@ -5522,7 +5519,7 @@ function swDrawRecent(){
   const el=document.getElementById("swRecentList"); if(!el) return;
   const segs=SW.segs||[];
   if(!segs.length){ patchDOM(el,'<div class="empty" style="padding:14px">还没有调用记录</div>'); return; }
-  // R2.19：按「平台 · 账号 · 模型」聚合——用户要看到「WB 明月 hy4flash-free」，
+  // R2.19：按「平台 · 账号 · 模型」聚合——用户要看到「WB 示例昵称 hy4flash-free」，
   // 之前按「平台·模型」合并把账号抹掉了。账号用 dispLabel 掩码，和账号页一致。
   const agg=new Map();
   for(const s of segs){
@@ -5665,7 +5662,7 @@ function swDrawFlow(){
      所以左右两侧各加一个角色后缀区分，标签里再把后缀去掉。 */
   const L=n=>"« "+n, R=n=>n+" »";
   const strip=n=>String(n).replace(/^« | »$/g,"");
-  /* R1.3：节点名形如「WB 134****7191 · hy4flash-free」，一行放不下会被截成
+  /* R1.3：节点名形如「WB 138****0000 · hy4flash-free」，一行放不下会被截成
      「hy4f...」。标签改成两行：账号一行、模型一行，各自都短，完整可读。 */
   const twoLine=n=>strip(n).replace(" · ","\n");
   /* R2.27：标签两行显示（账号/模型各一行）。关键教训——series 级 label 的
@@ -5771,14 +5768,14 @@ function swDrawTime(){
   c.setOption({
     backgroundColor:"transparent",
     /* R2.29：左侧空白根因——grid.left=142 但两行标签实际只需 ~70px，右对齐后
-       左边空出一大截。实测文本宽（WB 可叹飘零=65px、hy4flash-free=70px），
+       左边空出一大截。实测文本宽（WB 示例昵称=65px、hy4flash-free=70px），
        axisLabel.width 收到 76/84 刚好容纳，grid.left=width+间距 → 绘图区左移变宽。 */
     grid:{left:compact?86:96,right:compact?12:16,top:18,bottom:28},
     xAxis:{type:"value",min:0,max:axisMax,interval:axisStep,
       axisLabel:{color:th.sub,formatter:v=>Math.round(v/60)+"m"},
       splitLine:{lineStyle:{color:th.grid}},axisLine:{lineStyle:{color:th.grid}}},
-    /* R2.27：Y轴标签原来是「WB 可叹飘零 · hy4flash-free」单行被 truncate 成
-       「WB 可叹飘 · hy4f...」。改为 formatter 分两行（账号/模型各一行），
+    /* R2.27：Y轴标签原来是「WB 示例昵称 · hy4flash-free」单行被 truncate 成
+       「WB 示例… · hy4f...」。改为 formatter 分两行（账号/模型各一行），
        每行都短、完整可读。依据 ECharts option.html#xAxis.axisLabel（formatter/width/overflow）。
        R2.29：width 从 100/132 收紧到 76/84（实测两行各 ≤70px），overflow 由 breakAll
        改 truncate+「…」——breakAll 会把英文模型名腰斩（hy4flash-fr/ee）。 */

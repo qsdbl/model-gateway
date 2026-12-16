@@ -434,7 +434,7 @@ def free_fallback_summary(rejected: list[dict[str, str]]) -> list[str]:
             continue
         seen.add(key)
         reason = (r.get("reason") or "不可用").strip()
-        # R2.50：账号走显示名（可能是「主号」等别名），进邮件前先脱敏。
+        # R2.50：账号走显示名（可能是内部别名），进邮件前先脱敏。
         out.append(f"{mid}@{_plain_account(r.get('account') or '?')}：{reason}")
     return out[:6]   # 邮件里别塞太长，最多 6 条
 
@@ -855,7 +855,7 @@ def build_plan(
             else "价格未知"
         )
         # R2.50：reason 会原样进扣费邮件「为何选它」，必须用显示名，
-        # 不能把「主号」这类内部 label 泄露给用户（此前只脱敏了「账号」字段）。
+        # 不能把这类内部 label 泄露给用户（此前只脱敏了「账号」字段）。
         # R2.66：模型也统一显示名（hunyuan-chat → Hunyuan-Turbos），真实 id 仍在
         # Candidate.model_name / data-* 里，排障与操作不受影响。
         from .display import display_model

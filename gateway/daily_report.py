@@ -78,7 +78,7 @@ def _accounts() -> list[tuple[str, str, Path]]:
 
 
 # R1.2：账号显示名（手机号掩码）的唯一口径已抽到 gateway/display.py。
-# 日报、提醒邮件、后台页面全部复用它——此前三处各写一份，「主号」掩码漏了两处，
+# 日报、提醒邮件、后台页面全部复用它——此前三处各写一份，内部 label 掩码漏了两处，
 # 用户反复指出同一问题。PRIMARY_DISPLAY 保留为兼容别名，别处若仍引用不会崩。
 PRIMARY_DISPLAY = os.environ.get("GATEWAY_SIGNIN_PRIMARY_DISPLAY", "")
 

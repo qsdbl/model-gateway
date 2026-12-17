@@ -892,6 +892,20 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
   border-radius:4px;font-weight:800;letter-spacing:.4px;
   background:color-mix(in srgb,var(--ok,#0F6E56) 16%,transparent);color:var(--ok,#0F6E56);
   vertical-align:1px}
+/* R2.107：活动/签到积分角标（账号行标题后，可点开明细）。
+   默认中性蓝；最早预计到期 ≤7 天转琥珀、≤3 天转红，提示优先花掉。
+   数值是账单 benefit 组真实余额，过期日才是推算，样式不传达「精确」的暗示。 */
+.actbadge{display:inline-flex;align-items:center;gap:3px;margin-left:6px;padding:0 6px;
+  height:16px;font-size:10px;line-height:16px;border-radius:5px;font-weight:700;
+  border:1px solid transparent;cursor:pointer;vertical-align:1px;
+  background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--accent)}
+.actbadge:hover{border-color:var(--accent)}
+.actbadge.soon{background:color-mix(in srgb,#854F0B 14%,transparent);color:#854F0B}
+.actbadge.urgent{background:color-mix(in srgb,#A32D2D 16%,transparent);color:#A32D2D}
+/* 明细弹窗里的逐笔领取表：系统 .rows 基调，行内两列，到期日按紧迫度着色。 */
+.act-ledger .arow{align-items:baseline}
+.act-ledger .arow b.exp-soon{color:#854F0B}
+.act-ledger .arow b.exp-urgent{color:#A32D2D}
 /* R1.1：免费池健康度条。进度 = 可用免费组合/总候选，颜色随风险变化。 */
 .freebar{padding:12px 14px}
 .fbhead{display:flex;align-items:baseline;justify-content:space-between;font-size:14px;line-height:20px}
@@ -3761,6 +3775,79 @@ function paintFreeBadges(){
   if(!US.health) loadForecast().then(paintFreeBadges);
 }
 
+/* R2.107：活动/签到积分——真实余额（账单 benefit 组）+ 推算的逐笔领取/到期。
+   数据异步拉一次缓存在 AC.items，角标增量填充不重建整页（保展开态/图表）。
+   ⚠️ 过期日是「领取日+30 天」推算，上游不返回逐笔过期日期，明细里明确标注。 */
+const AC={items:[],loaded:false};
+async function loadActivityCredits(){
+  if(AC.loaded) return AC.items;
+  try{ const d=await getJSON("accounts/activity-credits"); AC.items=(d&&d.items)||[]; }
+  catch(e){ AC.items=[]; }
+  AC.loaded=true;
+  return AC.items;
+}
+function actRowOf(label){ return AC.items.find(r=>r.label===label)||null; }
+function paintActivityBadges(){
+  document.querySelectorAll(".row[data-acc]").forEach(row=>{
+    const label=row.dataset.acc;
+    const title=row.querySelector(".rtitle");
+    if(!title) return;
+    title.querySelectorAll(".actbadge").forEach(el=>el.remove());
+    const r=actRowOf(label);
+    if(!r || r.activity_remain==null || r.activity_remain<=0) return;
+    const dl=r.days_left;
+    const cls=dl!=null&&dl<=3?"urgent":(dl!=null&&dl<=7?"soon":"");
+    const b=document.createElement("button");
+    b.type="button"; b.className="actbadge "+cls; b.dataset.actcredit=label;
+    b.textContent="活动 "+creditText(r.activity_remain);
+    b.title="点击查看活动积分明细与预计到期日（推算）";
+    title.appendChild(b);
+    b.onclick=e=>{ e.stopPropagation(); activityDialog(label); };
+  });
+}
+async function activityDialog(label){
+  const r=actRowOf(label);
+  if(!r) return;
+  const led=r.ledger||[];
+  const rows=led.map(x=>{
+    const cls=x.days_left<=3?"exp-urgent":(x.days_left<=7?"exp-soon":"");
+    return [x.claimed_on+" 领取 +"+creditText(x.amount),
+            "预计 "+x.est_expire_on+" 到期"+(x.days_left<=7?"（剩 "+x.days_left+" 天）":"")];
+  });
+  const ov=document.getElementById("overlay"), box=document.getElementById("alert");
+  box.classList.add("wide");
+  box.innerHTML=`
+    <div class="head"><h2>活动积分明细 · ${esc(dispLabel(label))}</h2>
+      <div class="msg">签到领取的积分（平台奖励）有效期一个月，建议优先花掉快到期的。</div></div>
+    <div class="field"><div class="pin-defaults">
+      <b>当前活动积分余额：${creditText(r.activity_remain)} 积分</b>（账单实时值）
+      ${r.est_soonest_expire?`<div style="margin-top:6px">最早一笔预计 <b>${esc(r.est_soonest_expire)}</b> 到期${r.days_left<=7?`（剩 ${r.days_left} 天，建议优先消耗）`:""}</div>`:""}
+      <div style="margin-top:8px;color:var(--label-3)">${esc(r.note||"")}</div>
+    </div></div>
+    ${led.length?`<div class="field"><label>逐笔领取明细（推算）</label>
+      <div class="rows act-ledger">${rows.map(([k,v])=>{
+        const urgent=/剩 [0-3] 天/.test(v), soon=/剩 [4-7] 天/.test(v);
+        const c=urgent?"exp-urgent":(soon?"exp-soon":"");
+        return `<div class="arow"><span>${esc(k)}</span><b class="${c}">${esc(v)}</b></div>`;
+      }).join("")}</div></div>`
+      :`<div class="hintline">签到历史里没有这个账号的逐笔领取记录（网关从 ${esc("2026-11-20")} 起留存），无法推算到期日。</div>`}
+    <div class="acts">
+      <button type="button" data-act="close">关闭</button>
+      <button type="button" data-act="pin" class="primary">在 HIGH 档锁定此账号优先消耗</button>
+    </div>`;
+  const close=()=>{ ov.classList.remove("show"); box.classList.remove("wide"); box.innerHTML=""; };
+  box.querySelector('[data-act="close"]').onclick=close;
+  box.querySelector('[data-act="pin"]').onclick=()=>{
+    // 复用 R2.106 的 HIGH 账号固定：跳到模型 tab 的 HIGH 档，
+    // 用户点对应模型 chip 的齿轮设置即可（不跨 tab 自动开弹窗，避免脆弱交互）。
+    close();
+    M.mode="high";
+    selectTab("models");
+    toast("在 HIGH 档已启用模型右侧点齿轮，把账号固定为 "+dispLabel(label));
+  };
+  ov.classList.add("show");
+}
+
 function accountRow(x){
   const open=ACC.open.has(x.label);
   x.disp=dispLabel(x.label);
@@ -3945,6 +4032,9 @@ function renderAccounts(d){
   paintHours("__all__");
   // R1.1：账号行 FREE 角标（哪些账号当前有可用免费模型）
   paintFreeBadges();
+  // R2.107：账号行活动积分角标（真实余额 + 推算到期），异步拉一次填角标
+  if(!AC.loaded) loadActivityCredits().then(paintActivityBadges);
+  else paintActivityBadges();
   // R2.87：网关执行分析（进入账号 tab 才请求 /insights）
   bindInsights("accounts"); loadInsights("accounts");
   // R2.96：绑定并刷新用量汇总吸顶浮条（仅手机端、滚动到卡片离开视口时显示）

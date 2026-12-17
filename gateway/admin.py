@@ -518,6 +518,23 @@ async def api_accounts(request: Request) -> dict:
     return {"items": items, "platforms": _platforms(items)}
 
 
+@admin.get("/accounts/activity-credits")
+async def api_accounts_activity_credits(request: Request) -> dict:
+    """活动/签到积分明细（R2.107）：真实余额 + 推算的逐笔领取/到期。
+
+    上游不返回逐笔过期日期，这里基于签到历史按「领取日+30 天」推算，
+    所有过期字段都是估算，前端必须标注。余额取账单 benefit 组（真实）。
+    """
+    require_admin_token(request)
+    from .activity_credit import summarize_all
+    items = _accounts_rich()
+    return {
+        "items": summarize_all(items),
+        "ttl_days": 30,
+        "source": "signin_report_state.json + billing.CreditGroups(benefit)",
+    }
+
+
 def _billing_error(label: str) -> str | None:
     """该 WorkBuddy 账号上次读账单失败的原因（人类可读），成功则 None。R2.44。"""
     try:
